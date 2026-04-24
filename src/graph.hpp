@@ -1,0 +1,127 @@
+#ifndef LATTICE_GRAPH_HPP
+#define LATTICE_GRAPH_HPP
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "span.hpp"
+
+namespace lattice {
+
+/*
+ * A knowledge graph is a set of triples (subject, predicate, object).
+ * Subjects and objects are entities (graph nodes); the predicate is the
+ * directed edge connecting them. We assign dense uint32_t IDs to both
+ * entities and predicates at load time so the rest of the engine can
+ * work with integers instead of strings.
+ */
+
+using EntityId   = std::uint32_t;
+using RelationId = std::uint32_t;
+
+/*
+ * One outgoing edge of an entity. The head (subject) is implicit in the
+ * CSR layout below: an Edge always belongs to the entity whose offset
+ * range contains it. relation is the predicate; tail is the object.
+ */
+struct Edge {
+    RelationId relation;
+    EntityId   tail;
+};
+
+/*
+ * Forward adjacency in CSR (compressed sparse row) form.
+ *
+ * Outgoing edges of entity h are edges[offsets[h] .. offsets[h + 1]].
+ * offsets has size num_entities + 1; the trailing slot equals the total
+ * edge count so the last entity's range needs no special-casing.
+ *
+ * Contiguous, cache-friendly, O(1) lookup. Costs ~4 bytes per entity
+ * plus ~8 bytes per edge.
+ */
+struct TripleStore {
+    std::vector<std::uint32_t> offsets;
+    std::vector<Edge>          edges;
+};
+
+/*
+ * Knowledge graph loaded from a TSV file of triples. Move-only; built
+ * via the static factory load(). Tokenization and the Aho-Corasick
+ * automaton will be populated later by bind_to_model().
+ */
+class Graph {
+public:
+    Graph(const Graph&) = delete;
+    Graph& operator=(const Graph&) = delete;
+    Graph(Graph&&) noexcept = default;
+    Graph& operator=(Graph&&) noexcept = default;
+
+    /*
+     * Parse a TSV file of (head TAB relation TAB tail) triples and build
+     * the graph in CSR form. Each unique entity and relation string is
+     * interned into a fresh dense ID on first sight. Blank lines are
+     * skipped.
+     *
+     *   path: filesystem path to the TSV file
+     *
+     * Throws std::runtime_error if the file cannot be opened or any
+     * non-blank line is not three tab-separated fields.
+     */
+    static Graph load(const std::string& path);
+
+    /* --- Introspection --- */
+
+    std::size_t num_entities()  const noexcept { return entity_names_.size(); }
+    std::size_t num_relations() const noexcept { return relation_names_.size(); }
+    std::size_t num_triples()   const noexcept { return triples_.edges.size(); }
+
+    /* --- Name <-> ID lookup --- */
+
+    // Throws std::out_of_range if the name was not seen during loading.
+    EntityId   entity_id(const std::string& name)   const;
+    RelationId relation_id(const std::string& name) const;
+
+    // UB if id is out of range; callers bound-check with num_*.
+    const std::string& entity_name(EntityId id)     const { return entity_names_[id]; }
+    const std::string& relation_name(RelationId id) const { return relation_names_[id]; }
+
+    /* --- Forward adjacency --- */
+
+    /*
+     * Zero-copy view over the outgoing edges of head. Aliases this
+     * Graph's CSR storage and stays valid for the Graph's lifetime.
+     * Empty if head has no outgoing edges.
+     */
+    Span<const Edge> forward_edges(EntityId head) const;
+
+private:
+    Graph() = default;
+
+    /*
+     * String interning: returns the existing ID or assigns a fresh one,
+     * keeping the names vector and id_map in lockstep. Encapsulates the
+     * invariant that those two structures must always agree.
+     */
+    EntityId   intern_entity(const std::string& name);
+    RelationId intern_relation(const std::string& name);
+
+    TripleStore triples_;
+
+    /* ID -> string (dense, indexed directly by ID) */
+    std::vector<std::string> entity_names_;
+    std::vector<std::string> relation_names_;
+
+    /* string -> ID (used during loading and for programmatic lookups) */
+    std::unordered_map<std::string, EntityId>   entity_id_map_;
+    std::unordered_map<std::string, RelationId> relation_id_map_;
+
+    /* Set true once model binding has run. APIs that depend on the
+     * token index or automaton assert this; loading APIs do not. */
+    bool bound_to_model_ = false;
+};
+
+}  // namespace lattice
+
+#endif  // LATTICE_GRAPH_HPP

@@ -1,5 +1,6 @@
 add_library(lattice
     arena.cpp
+    graph.cpp
     lattice.cpp
 )
 
