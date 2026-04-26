@@ -43,6 +43,13 @@ Graph Graph::load(const std::string& path) {
             !std::getline(iss, tail_s))
             throw std::runtime_error("Malformed TSV line: " + line);
 
+        // Downstream code (bind_to_model -> tokenizer) requires non-empty
+        // entity names to produce non-empty token sequences. We reject
+        // empty relations too for symmetry; an empty predicate is
+        // semantically meaningless.
+        if (head_s.empty() || relation_s.empty() || tail_s.empty())
+            throw std::runtime_error("Empty field in TSV line: " + line);
+
         const EntityId   head_id = g.intern_entity(head_s);
         const RelationId rel_id  = g.intern_relation(relation_s);
         const EntityId   tail_id = g.intern_entity(tail_s);

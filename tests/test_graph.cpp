@@ -123,5 +123,26 @@ TEST(GraphTest, ThrowsOnMalformedLine) {
     std::remove(path.c_str());
 }
 
+TEST(GraphTest, ThrowsOnEmptyHead) {
+    const std::string path = std::string(::testing::TempDir()) + "/lattice_test_empty_head.tsv";
+    {
+        std::ofstream out(path);
+        out << "Paris\tcapital_of\tFrance\n"
+            << "\tcontinent\tEurope\n";
+    }
+    EXPECT_THROW(Graph::load(path), std::runtime_error);
+    std::remove(path.c_str());
+}
+
+TEST(GraphTest, ThrowsOnEmptyRelation) {
+    const std::string path = std::string(::testing::TempDir()) + "/lattice_test_empty_relation.tsv";
+    {
+        std::ofstream out(path);
+        out << "Paris\t\tFrance\n";
+    }
+    EXPECT_THROW(Graph::load(path), std::runtime_error);
+    std::remove(path.c_str());
+}
+
 }  // namespace
 }  // namespace lattice
