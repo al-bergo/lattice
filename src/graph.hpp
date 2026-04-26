@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "lattice.hpp"
 #include "span.hpp"
 
 namespace lattice {
@@ -20,6 +21,7 @@ namespace lattice {
 
 using EntityId   = std::uint32_t;
 using RelationId = std::uint32_t;
+using StateId    = std::uint32_t;
 
 /*
  * One outgoing edge of an entity. The head (subject) is implicit in the
@@ -47,6 +49,72 @@ struct TripleStore {
 };
 
 /*
+ * Per-entity token sequences in CSR form, as produced by the bound
+ * model's tokenizer. Token sequence for entity id lives at
+ * token_data[offsets[id] .. offsets[id+1]]. offsets has size
+ * num_entities + 1; the trailing slot equals the total token count.
+ *
+ * Populated during bind_to_model. Tokenizer identity is captured
+ * implicitly: a different tokenizer would produce a different index.
+ */
+struct TokenIndex {
+    std::vector<std::uint32_t> offsets;     // size: num_entities + 1
+    std::vector<TokenId>       token_data;  // size: total tokens across all entities
+};
+
+/*
+ * Multi-pattern automaton over entity token sequences. Used by the
+ * decoder loop to detect, in O(1) per generated token, when the model
+ * has emitted any entity from the KG.
+ *
+ * Stateless after build(): the automaton is read-only and the caller
+ * owns the current StateId (4 bytes). Concurrent reads are safe;
+ * forking a beam is a 4-byte copy.
+ *
+ * Built via the static factory build(); the csr_init constructor is
+ * intended for internal use by the build pipeline only.
+ */
+class AhoCorasick {
+public:
+    /* Tag for the internal CSR-init constructor. */
+    struct csr_init_t {};
+    static constexpr csr_init_t csr_init{};
+
+    /*
+     * Internal: takes ownership of pre-built CSR arrays. Caller must
+     * ensure CSR invariants: match_offsets has size n_states + 1,
+     * monotonically nondecreasing, last slot equals match_data.size();
+     * fail has size n_states.
+     */
+    AhoCorasick(csr_init_t,
+                std::vector<StateId>       fail,
+                std::vector<std::uint32_t> match_offsets,
+                std::vector<EntityId>      match_data)
+        : fail_(std::move(fail)),
+          match_offsets_(std::move(match_offsets)),
+          match_data_(std::move(match_data)) {}
+
+    AhoCorasick() = default;
+
+    /*
+     * Build the automaton from per-entity token sequences. Three
+     * phases internally: trie construction, failure-link BFS, and
+     * flattening to query-time CSR. The build-time form is dropped
+     * before return.
+     */
+    static AhoCorasick build(const TokenIndex& token_index);
+
+private:
+    /* Failure links, indexed by state. */
+    std::vector<StateId> fail_;
+
+    /* Matches in CSR form. State s's matches live at
+     * match_data_[match_offsets_[s] .. match_offsets_[s+1]]. */
+    std::vector<std::uint32_t> match_offsets_;
+    std::vector<EntityId>      match_data_;
+};
+
+/*
  * Knowledge graph loaded from a TSV file of triples. Move-only; built
  * via the static factory load(). Tokenization and the Aho-Corasick
  * automaton will be populated later by bind_to_model().
@@ -70,6 +138,17 @@ public:
      * non-blank line is not three tab-separated fields.
      */
     static Graph load(const std::string& path);
+
+    /*
+     * Tokenize every entity name with the given model's tokenizer,
+     * build the per-entity token index, then build the Aho-Corasick
+     * automaton. After this call the graph is query-ready; concurrent
+     * reads are safe, mutation is not.
+     *
+     * Must be called exactly once, after load(). The tokenizer's
+     * vocab is captured implicitly via the resulting token sequences.
+     */
+    void bind_to_model(Model& model);
 
     /* --- Introspection --- */
 
@@ -96,6 +175,15 @@ public:
      */
     Span<const Edge> forward_edges(EntityId head) const;
 
+    /* --- Token data (requires bind_to_model) --- */
+
+    /*
+     * Zero-copy view over the token ID sequence of head, as produced
+     * by the bound model's tokenizer. Aliases the Graph's storage;
+     * valid for the Graph's lifetime. Asserts bind_to_model has run.
+     */
+    Span<const TokenId> entity_tokens(EntityId head) const;
+
 private:
     Graph() = default;
 
@@ -108,6 +196,8 @@ private:
     RelationId intern_relation(const std::string& name);
 
     TripleStore triples_;
+    TokenIndex  token_index_;
+    AhoCorasick automaton_;
 
     /* ID -> string (dense, indexed directly by ID) */
     std::vector<std::string> entity_names_;

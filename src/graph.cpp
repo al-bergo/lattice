@@ -1,9 +1,12 @@
 #include "graph.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <fstream>
+#include <queue>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace lattice {
 
@@ -19,7 +22,131 @@ struct RawTriple {
     EntityId   tail;
 };
 
+/*
+ * Trie node, build-time only. Children are a hashmap because the
+ * final node count and per-node fanout aren't known up front. fail
+ * defaults to root (0) and is filled in by BuildFailureLinks.
+ *
+ * Dropped after FlattenToCSR; never seen by query code.
+ */
+struct ACNode {
+    std::unordered_map<TokenId, StateId> children;
+    StateId               fail = 0;
+    std::vector<EntityId> output;
+};
+
+/*
+ * Insert each entity's token sequence into a trie. Output sets at
+ * terminal nodes hold the entity ID that ends there. Failure links
+ * are still default-zero on return.
+ */
+std::vector<ACNode> BuildTrie(const TokenIndex& token_index) {
+    const auto num_entities = token_index.offsets.size() - 1;
+
+    std::vector<ACNode> nodes;
+    nodes.emplace_back();  // root
+
+    for (std::size_t id = 0; id < num_entities; ++id) {
+        StateId curr = 0;
+        const auto pattern = Span<const TokenId>{
+            token_index.token_data.data() + token_index.offsets[id],
+            token_index.offsets[id + 1] - token_index.offsets[id]};
+        for (TokenId tok : pattern) {
+            auto& children = nodes[curr].children;
+            auto it = children.find(tok);
+            if (it == children.end()) {
+                const auto new_state = static_cast<StateId>(nodes.size());
+                nodes.emplace_back();
+                nodes[curr].children[tok] = new_state;
+                curr = new_state;
+            } else {
+                curr = it->second;
+            }
+        }
+        nodes[curr].output.push_back(static_cast<EntityId>(id));
+    }
+
+    return nodes;
+}
+
+/*
+ * Aho-Corasick failure-link BFS. The failure link of node u points to
+ * the node representing the longest proper suffix of u's string that
+ * is also a prefix of some pattern. BFS order guarantees each link
+ * target is already processed, so output inheritance via plain copy
+ * is sound.
+ */
+void BuildFailureLinks(std::vector<ACNode>& nodes) {
+    std::queue<StateId> q;
+
+    /* Root's direct children fail back to root. */
+    for (auto& [_, child] : nodes[0].children) {
+        nodes[child].fail = 0U;
+        q.push(child);
+    }
+
+    while (!q.empty()) {
+        const StateId curr = q.front(); q.pop();
+
+        for (auto& [tok, child] : nodes[curr].children) {
+            StateId fl = nodes[curr].fail;
+            while (fl != 0U &&
+                   nodes[fl].children.find(tok) == nodes[fl].children.end())
+                fl = nodes[fl].fail;
+
+            const auto it = nodes[fl].children.find(tok);
+            nodes[child].fail = (it != nodes[fl].children.end()) ? it->second : 0U;
+
+            /* Inherit matches from the failure-link target. */
+            const StateId nfl = nodes[child].fail;
+            for (EntityId o : nodes[nfl].output)
+                nodes[child].output.push_back(o);
+
+            q.push(child);
+        }
+    }
+}
+
+/*
+ * Drop the build-time representation and produce the query-time CSR
+ * arrays in a single linear pass: a flat fail vector and a
+ * CSR-encoded match list.
+ */
+AhoCorasick FlattenToCSR(std::vector<ACNode> nodes) {
+    const auto num_states = nodes.size();
+
+    std::size_t total_matches = 0;
+    for (const auto& n : nodes) total_matches += n.output.size();
+
+    std::vector<StateId>       fail;
+    std::vector<std::uint32_t> match_offsets;
+    std::vector<EntityId>      match_data;
+
+    fail.reserve(num_states);
+    match_offsets.assign(num_states + 1, 0);
+    match_data.reserve(total_matches);
+
+    for (std::size_t id = 0; id < num_states; ++id) {
+        fail.push_back(nodes[id].fail);
+        match_data.insert(match_data.end(),
+                          nodes[id].output.begin(),
+                          nodes[id].output.end());
+        match_offsets[id + 1] = static_cast<std::uint32_t>(match_data.size());
+    }
+
+    return AhoCorasick(AhoCorasick::csr_init,
+                       std::move(fail),
+                       std::move(match_offsets),
+                       std::move(match_data));
+}
+
 }  // namespace
+
+AhoCorasick AhoCorasick::build(const TokenIndex& token_index) {
+    auto nodes = BuildTrie(token_index);
+    BuildFailureLinks(nodes);
+    return FlattenToCSR(std::move(nodes));
+}
 
 Graph Graph::load(const std::string& path) {
     Graph g;
@@ -81,6 +208,38 @@ Graph Graph::load(const std::string& path) {
     return g;
 }
 
+void Graph::bind_to_model(Model& model) {
+    assert(!bound_to_model_);  // contract: called exactly once
+
+    const auto num_entities = entity_names_.size();
+    token_index_.offsets.assign(num_entities + 1, 0);
+
+    for (std::size_t id = 0; id < num_entities; ++id) {
+        /* Tokenize directly into token_data, then shrink back to the
+         * actual length. Avoids a scratch buffer. */
+        const std::size_t buf_size  = entity_names_[id].size() + 8U;
+        const std::size_t prev_size = token_index_.token_data.size();
+        token_index_.token_data.resize(prev_size + buf_size);
+
+        const std::size_t n_tokens = model.tokenize(
+            entity_names_[id],
+            {token_index_.token_data.data() + prev_size, buf_size},
+            /*add_bos=*/false);
+
+        /* Graph::load rejects empty entity names; this assert defends
+         * against tokenizer bugs that yield zero tokens for non-empty
+         * input. */
+        assert(n_tokens > 0);
+
+        token_index_.token_data.resize(prev_size + n_tokens);
+        token_index_.offsets[id + 1] = token_index_.token_data.size();
+    }
+
+    automaton_ = AhoCorasick::build(token_index_);
+
+    bound_to_model_ = true;
+}
+
 EntityId Graph::entity_id(const std::string& name) const {
     auto it = entity_id_map_.find(name);
     if (it == entity_id_map_.end())
@@ -99,6 +258,13 @@ Span<const Edge> Graph::forward_edges(EntityId head) const {
     const std::uint32_t start = triples_.offsets[head];
     const std::uint32_t end   = triples_.offsets[head + 1];
     return {triples_.edges.data() + start, end - start};
+}
+
+Span<const TokenId> Graph::entity_tokens(EntityId head) const {
+    assert(bound_to_model_);
+    const std::uint32_t start = token_index_.offsets[head];
+    const std::uint32_t end   = token_index_.offsets[head + 1];
+    return {token_index_.token_data.data() + start, end - start};
 }
 
 EntityId Graph::intern_entity(const std::string& name) {
