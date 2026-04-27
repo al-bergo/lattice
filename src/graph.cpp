@@ -148,6 +148,12 @@ AhoCorasick AhoCorasick::build(const TokenIndex& token_index) {
     return FlattenToCSR(std::move(nodes));
 }
 
+Span<const EntityId> AhoCorasick::matches_at(StateId state) const {
+    const std::uint32_t start = match_offsets_[state];
+    const std::uint32_t end   = match_offsets_[state + 1];
+    return {match_data_.data() + start, end - start};
+}
+
 Graph Graph::load(const std::string& path) {
     Graph g;
 

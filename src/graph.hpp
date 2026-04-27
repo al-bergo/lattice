@@ -104,6 +104,22 @@ public:
      */
     static AhoCorasick build(const TokenIndex& token_index);
 
+    /*
+     * Starting state for matching, before any input has been consumed.
+     * The trie root by construction (state 0).
+     */
+    StateId initial_state() const noexcept { return 0U; }
+
+    /*
+     * Zero-copy view of the entities whose token sequence ends at
+     * state. Empty when no entity ends here. Includes matches
+     * inherited from suffix-prefix chains via failure links, so a
+     * single state can report multiple entities (e.g. a longer entity
+     * whose suffix is a shorter entity). UB if state is not a valid
+     * StateId from this automaton.
+     */
+    Span<const EntityId> matches_at(StateId state) const;
+
 private:
     /* Failure links, indexed by state. */
     std::vector<StateId> fail_;
@@ -171,7 +187,8 @@ public:
     /*
      * Zero-copy view over the outgoing edges of head. Aliases this
      * Graph's CSR storage and stays valid for the Graph's lifetime.
-     * Empty if head has no outgoing edges.
+     * Empty if head has no outgoing edges. UB if head is not a valid
+     * EntityId.
      */
     Span<const Edge> forward_edges(EntityId head) const;
 
@@ -181,6 +198,7 @@ public:
      * Zero-copy view over the token ID sequence of head, as produced
      * by the bound model's tokenizer. Aliases the Graph's storage;
      * valid for the Graph's lifetime. Asserts bind_to_model has run.
+     * UB if head is not a valid EntityId.
      */
     Span<const TokenId> entity_tokens(EntityId head) const;
 
