@@ -109,8 +109,8 @@ void BuildFailureLinks(std::vector<ACNode>& nodes) {
 
 /*
  * Drop the build-time representation and produce the query-time CSR
- * arrays in a single linear pass: a flat fail vector and a
- * CSR-encoded match list.
+ * arrays in a single linear pass: the fail vector, the match CSR,
+ * and the goto-edge CSR (sorted by token within each state).
  */
 AhoCorasick FlattenToCSR(std::vector<ACNode> nodes) {
     const auto num_states = nodes.size();
@@ -118,26 +118,41 @@ AhoCorasick FlattenToCSR(std::vector<ACNode> nodes) {
     std::size_t total_matches = 0;
     for (const auto& n : nodes) total_matches += n.output.size();
 
+    std::size_t total_children = 0;
+    for (const auto& n : nodes) total_children += n.children.size();
+
     std::vector<StateId>       fail;
-    std::vector<std::uint32_t> match_offsets;
-    std::vector<EntityId>      match_data;
+    MatchTable                 matches;
+    GotoTable                  goto_edges;
 
     fail.reserve(num_states);
-    match_offsets.assign(num_states + 1, 0);
-    match_data.reserve(total_matches);
+    matches.offsets.assign(num_states + 1, 0);
+    matches.data.reserve(total_matches);
+    goto_edges.offsets.assign(num_states + 1, 0);
+    goto_edges.data.reserve(total_children);
 
     for (std::size_t id = 0; id < num_states; ++id) {
         fail.push_back(nodes[id].fail);
-        match_data.insert(match_data.end(),
-                          nodes[id].output.begin(),
-                          nodes[id].output.end());
-        match_offsets[id + 1] = static_cast<std::uint32_t>(match_data.size());
+
+        matches.data.insert(matches.data.end(),
+                            nodes[id].output.begin(),
+                            nodes[id].output.end());
+        matches.offsets[id + 1] = static_cast<std::uint32_t>(matches.data.size());
+
+        const auto old_size = goto_edges.data.size();
+        for (const auto [tok, child] : nodes[id].children)
+            goto_edges.data.push_back({tok, child});
+        std::sort(goto_edges.data.begin() + old_size,
+                  goto_edges.data.end(),
+                  [](const auto lhs, const auto rhs){ return lhs.token < rhs.token; });
+        goto_edges.offsets[id + 1] =
+            static_cast<std::uint32_t>(goto_edges.data.size());
     }
 
     return AhoCorasick(AhoCorasick::csr_init,
                        std::move(fail),
-                       std::move(match_offsets),
-                       std::move(match_data));
+                       std::move(matches),
+                       std::move(goto_edges));
 }
 
 }  // namespace
@@ -148,10 +163,29 @@ AhoCorasick AhoCorasick::build(const TokenIndex& token_index) {
     return FlattenToCSR(std::move(nodes));
 }
 
+StateId AhoCorasick::step(StateId state, TokenId token) const {
+    while (true) {
+        const auto transitions = Span<const Transition>{
+            goto_edges_.data.data() + goto_edges_.offsets[state],
+            goto_edges_.offsets[state + 1] - goto_edges_.offsets[state]};
+
+        /* linear-scan goto edges of 'state' for 'token' */
+        for (const auto& tr : transitions) {
+            if (tr.token == token) return tr.child;
+            if (tr.token > token) break;
+        }
+
+        /* go to next failure node */
+        if (state == 0) return 0;  // root
+
+        state = fail_[state];
+    }
+}
+
 Span<const EntityId> AhoCorasick::matches_at(StateId state) const {
-    const std::uint32_t start = match_offsets_[state];
-    const std::uint32_t end   = match_offsets_[state + 1];
-    return {match_data_.data() + start, end - start};
+    const std::uint32_t start = matches_.offsets[state];
+    const std::uint32_t end   = matches_.offsets[state + 1];
+    return {matches_.data.data() + start, end - start};
 }
 
 Graph Graph::load(const std::string& path) {
@@ -271,6 +305,11 @@ Span<const TokenId> Graph::entity_tokens(EntityId head) const {
     const std::uint32_t start = token_index_.offsets[head];
     const std::uint32_t end   = token_index_.offsets[head + 1];
     return {token_index_.token_data.data() + start, end - start};
+}
+
+const AhoCorasick& Graph::automaton() const {
+    assert(bound_to_model_);
+    return automaton_;
 }
 
 EntityId Graph::intern_entity(const std::string& name) {

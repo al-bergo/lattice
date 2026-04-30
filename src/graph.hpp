@@ -34,25 +34,21 @@ struct Edge {
 };
 
 /*
- * Forward adjacency in CSR (compressed sparse row) form.
- *
- * Outgoing edges of entity h are edges[offsets[h] .. offsets[h + 1]].
- * offsets has size num_entities + 1; the trailing slot equals the total
- * edge count so the last entity's range needs no special-casing.
+ * Forward adjacency in CSR (compressed sparse row) form. Outgoing
+ * edges of entity h live at edges[offsets[h] .. offsets[h + 1]].
  *
  * Contiguous, cache-friendly, O(1) lookup. Costs ~4 bytes per entity
  * plus ~8 bytes per edge.
  */
 struct TripleStore {
-    std::vector<std::uint32_t> offsets;
-    std::vector<Edge>          edges;
+    std::vector<std::uint32_t> offsets;  // size: num_entities + 1
+    std::vector<Edge>          edges;    // size: total edges across all entities
 };
 
 /*
  * Per-entity token sequences in CSR form, as produced by the bound
  * model's tokenizer. Token sequence for entity id lives at
- * token_data[offsets[id] .. offsets[id+1]]. offsets has size
- * num_entities + 1; the trailing slot equals the total token count.
+ * token_data[offsets[id] .. offsets[id + 1]].
  *
  * Populated during bind_to_model. Tokenizer identity is captured
  * implicitly: a different tokenizer would produce a different index.
@@ -60,6 +56,38 @@ struct TripleStore {
 struct TokenIndex {
     std::vector<std::uint32_t> offsets;     // size: num_entities + 1
     std::vector<TokenId>       token_data;  // size: total tokens across all entities
+};
+
+/*
+ * Per-state matches in CSR form. Match list for state s lives at
+ * data[offsets[s] .. offsets[s + 1]]. May contain entities inherited
+ * via failure-link chains in addition to the entity that ends at
+ * state s; see AhoCorasick::matches_at for the semantic story.
+ */
+struct MatchTable {
+    std::vector<std::uint32_t> offsets;  // size: num_states + 1
+    std::vector<EntityId>      data;     // size: total matches across all states
+};
+
+/*
+ * One goto edge of the Aho-Corasick automaton: consuming `token`
+ * from the source state advances to `child`. Failure links are
+ * stored separately (see AhoCorasick::fail_); this struct represents
+ * only the trie's outgoing edges.
+ */
+struct Transition {
+    TokenId  token;
+    StateId  child;
+};
+
+/*
+ * Per-state goto edges in CSR form. Outgoing edges of state s live
+ * at data[offsets[s] .. offsets[s + 1]], sorted by token within
+ * each state.
+ */
+struct GotoTable {
+    std::vector<std::uint32_t> offsets;  // size: num_states + 1
+    std::vector<Transition>    data;     // size: num_states - 1 (each non-root state has exactly one parent goto edge)
 };
 
 /*
@@ -81,18 +109,18 @@ public:
     static constexpr csr_init_t csr_init{};
 
     /*
-     * Internal: takes ownership of pre-built CSR arrays. Caller must
-     * ensure CSR invariants: match_offsets has size n_states + 1,
-     * monotonically nondecreasing, last slot equals match_data.size();
-     * fail has size n_states.
+     * Internal: takes ownership of pre-built CSR data. Caller must
+     * ensure CSR invariants on matches and goto_edges (offsets size
+     * n_states + 1, monotonically nondecreasing, last slot equals
+     * data.size()); fail has size n_states.
      */
     AhoCorasick(csr_init_t,
-                std::vector<StateId>       fail,
-                std::vector<std::uint32_t> match_offsets,
-                std::vector<EntityId>      match_data)
+                std::vector<StateId> fail,
+                MatchTable           matches,
+                GotoTable            goto_edges)
         : fail_(std::move(fail)),
-          match_offsets_(std::move(match_offsets)),
-          match_data_(std::move(match_data)) {}
+          matches_(std::move(matches)),
+          goto_edges_(std::move(goto_edges)) {}
 
     AhoCorasick() = default;
 
@@ -111,6 +139,15 @@ public:
     StateId initial_state() const noexcept { return 0U; }
 
     /*
+     * Advance the automaton from state on input token. Returns the
+     * next state: either a goto child if state (or any state along
+     * its failure-link chain) has an outgoing edge on token, or
+     * root (0) otherwise. UB if state is not a valid StateId from
+     * this automaton.
+     */
+    StateId step(StateId state, TokenId token) const;
+
+    /*
      * Zero-copy view of the entities whose token sequence ends at
      * state. Empty when no entity ends here. Includes matches
      * inherited from suffix-prefix chains via failure links, so a
@@ -124,10 +161,11 @@ private:
     /* Failure links, indexed by state. */
     std::vector<StateId> fail_;
 
-    /* Matches in CSR form. State s's matches live at
-     * match_data_[match_offsets_[s] .. match_offsets_[s+1]]. */
-    std::vector<std::uint32_t> match_offsets_;
-    std::vector<EntityId>      match_data_;
+    /* Matches in CSR form. */
+    MatchTable matches_;
+
+    /* Goto edges in CSR form, sorted by token within each state. */
+    GotoTable goto_edges_;
 };
 
 /*
@@ -201,6 +239,16 @@ public:
      * UB if head is not a valid EntityId.
      */
     Span<const TokenId> entity_tokens(EntityId head) const;
+
+    /* --- Entity detection (requires bind_to_model) --- */
+
+    /*
+     * Read-only access to the Aho-Corasick automaton over entity
+     * token sequences. The caller drives entity detection by holding
+     * a StateId per decoder beam and using AhoCorasick::step and
+     * AhoCorasick::matches_at. Asserts bind_to_model has run.
+     */
+    const AhoCorasick& automaton() const;
 
 private:
     Graph() = default;
