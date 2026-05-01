@@ -248,38 +248,6 @@ Graph Graph::load(const std::string& path) {
     return g;
 }
 
-void Graph::bind_to_model(Model& model) {
-    assert(!bound_to_model_);  // contract: called exactly once
-
-    const auto num_entities = entity_names_.size();
-    token_index_.offsets.assign(num_entities + 1, 0);
-
-    for (std::size_t id = 0; id < num_entities; ++id) {
-        /* Tokenize directly into token_data, then shrink back to the
-         * actual length. Avoids a scratch buffer. */
-        const std::size_t buf_size  = entity_names_[id].size() + 8U;
-        const std::size_t prev_size = token_index_.token_data.size();
-        token_index_.token_data.resize(prev_size + buf_size);
-
-        const std::size_t n_tokens = model.tokenize(
-            entity_names_[id],
-            {token_index_.token_data.data() + prev_size, buf_size},
-            /*add_bos=*/false);
-
-        /* Graph::load rejects empty entity names; this assert defends
-         * against tokenizer bugs that yield zero tokens for non-empty
-         * input. */
-        assert(n_tokens > 0);
-
-        token_index_.token_data.resize(prev_size + n_tokens);
-        token_index_.offsets[id + 1] = token_index_.token_data.size();
-    }
-
-    automaton_ = AhoCorasick::build(token_index_);
-
-    bound_to_model_ = true;
-}
-
 EntityId Graph::entity_id(const std::string& name) const {
     auto it = entity_id_map_.find(name);
     if (it == entity_id_map_.end())

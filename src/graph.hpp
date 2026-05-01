@@ -1,6 +1,7 @@
 #ifndef LATTICE_GRAPH_HPP
 #define LATTICE_GRAPH_HPP
 
+#include <cassert>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -194,15 +195,21 @@ public:
     static Graph load(const std::string& path);
 
     /*
-     * Tokenize every entity name with the given model's tokenizer,
-     * build the per-entity token index, then build the Aho-Corasick
-     * automaton. After this call the graph is query-ready; concurrent
-     * reads are safe, mutation is not.
+     * Tokenize every entity name with the given tokenizer, build the
+     * per-entity token index, then build the Aho-Corasick automaton.
+     * After this call the graph is query-ready; concurrent reads are
+     * safe, mutation is not.
      *
      * Must be called exactly once, after load(). The tokenizer's
      * vocab is captured implicitly via the resulting token sequences.
+     *
+     * Tokenizer concept: any type providing
+     *   std::size_t tokenize(std::string_view, Span<TokenId>, bool) const;
+     * matching lattice::Model::tokenize. Templating lets tests inject
+     * a fake without a real model file.
      */
-    void bind_to_model(Model& model);
+    template <typename Tokenizer>
+    void bind_to_model(Tokenizer& tokenizer);
 
     /* --- Introspection --- */
 
@@ -277,6 +284,39 @@ private:
      * token index or automaton assert this; loading APIs do not. */
     bool bound_to_model_ = false;
 };
+
+template <typename Tokenizer>
+void Graph::bind_to_model(Tokenizer& tokenizer) {
+    assert(!bound_to_model_);  // contract: called exactly once
+
+    const auto num_entities = entity_names_.size();
+    token_index_.offsets.assign(num_entities + 1, 0);
+
+    for (std::size_t id = 0; id < num_entities; ++id) {
+        /* Tokenize directly into token_data, then shrink back to the
+         * actual length. Avoids a scratch buffer. */
+        const std::size_t buf_size  = entity_names_[id].size() + 8U;
+        const std::size_t prev_size = token_index_.token_data.size();
+        token_index_.token_data.resize(prev_size + buf_size);
+
+        const std::size_t n_tokens = tokenizer.tokenize(
+            entity_names_[id],
+            {token_index_.token_data.data() + prev_size, buf_size},
+            /*add_bos=*/false);
+
+        /* Graph::load rejects empty entity names; this assert defends
+         * against tokenizer bugs that yield zero tokens for non-empty
+         * input. */
+        assert(n_tokens > 0);
+
+        token_index_.token_data.resize(prev_size + n_tokens);
+        token_index_.offsets[id + 1] = token_index_.token_data.size();
+    }
+
+    automaton_ = AhoCorasick::build(token_index_);
+
+    bound_to_model_ = true;
+}
 
 }  // namespace lattice
 
