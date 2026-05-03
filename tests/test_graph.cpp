@@ -112,6 +112,66 @@ TEST_F(GraphTsvTest, ForwardEdgesEiffelTowerHasTwo) {
     EXPECT_TRUE(has_france);
 }
 
+TEST_F(GraphTsvTest, ForwardEdgesByRelationFindsOne) {
+    Graph g = Graph::load(path_);
+    const EntityId paris  = g.entity_id("Paris");
+    const EntityId france = g.entity_id("France");
+    const RelationId cap  = g.relation_id("capital_of");
+
+    Span<const Edge> edges = g.forward_edges(paris, cap);
+    ASSERT_EQ(edges.size(), 1u);
+
+    EXPECT_EQ(edges[0].tail, france);
+}
+
+TEST_F(GraphTsvTest, ForwardEdgesByRelationFindsMany) {
+    Graph g = Graph::load(path_);
+    const EntityId eiffel = g.entity_id("Eiffel_Tower");
+    const EntityId paris  = g.entity_id("Paris");
+    const EntityId france = g.entity_id("France");
+    const RelationId loc  = g.relation_id("located_in");
+
+    Span<const Edge> edges = g.forward_edges(eiffel, loc);
+    ASSERT_EQ(edges.size(), 2u);
+
+    // Tail order within a single relation is unspecified; check membership.
+    const bool has_paris  = edges[0].tail == paris  || edges[1].tail == paris;
+    const bool has_france = edges[0].tail == france || edges[1].tail == france;
+    EXPECT_TRUE(has_paris);
+    EXPECT_TRUE(has_france);
+}
+
+TEST_F(GraphTsvTest, ForwardEdgesByRelationEmptyForUnknownRelation) {
+    // Paris has one outgoing edge (capital_of)
+    Graph g = Graph::load(path_);
+    const EntityId paris = g.entity_id("Paris");
+    const RelationId cnt = g.relation_id("continent");
+
+    Span<const Edge> edges = g.forward_edges(paris, cnt);
+    EXPECT_TRUE(edges.empty());
+}
+
+TEST_F(GraphTsvTest, ForwardEdgesByRelationEmptyForLeafEntity) {
+    // Europe has zero outgoing edges
+    Graph g = Graph::load(path_);
+    const EntityId europe = g.entity_id("Europe");
+    const RelationId cap  = g.relation_id("capital_of");
+
+    Span<const Edge> edges = g.forward_edges(europe, cap);
+    EXPECT_TRUE(edges.empty());
+}
+
+TEST_F(GraphTsvTest, ForwardEdgesReturnsRelationSorted) {
+    // Verifies post-load invariant: each head's slice is sorted by relation.
+    Graph g = Graph::load(path_);
+    for (EntityId h = 0; h < g.num_entities(); ++h) {
+        Span<const Edge> edges = g.forward_edges(h);
+        for (std::size_t i = 1; i < edges.size(); ++i)
+            EXPECT_LE(edges[i - 1].relation, edges[i].relation)
+                << "head=" << h << " i=" << i;
+    }
+}
+
 TEST(GraphTest, ThrowsOnMissingFile) {
     EXPECT_THROW(Graph::load("/nonexistent/path.tsv"), std::runtime_error);
 }

@@ -245,6 +245,15 @@ Graph Graph::load(const std::string& path) {
     for (const RawTriple& t : raw_triples)
         g.triples_.edges.push_back({t.relation, t.tail});
 
+    // At this step, edges of the same head are contiguous in g.triples_.edges;
+    // here we sort each head's slice of edges by relation
+    for (std::size_t id = 0U; id < num_entities; ++id)
+        std::sort(g.triples_.edges.begin() + g.triples_.offsets[id],
+                  g.triples_.edges.begin() + g.triples_.offsets[id + 1],
+                  [](const Edge& lhs, const Edge& rhs){
+                    return lhs.relation < rhs.relation;
+                  });
+
     return g;
 }
 
@@ -266,6 +275,25 @@ Span<const Edge> Graph::forward_edges(EntityId head) const {
     const std::uint32_t start = triples_.offsets[head];
     const std::uint32_t end   = triples_.offsets[head + 1];
     return {triples_.edges.data() + start, end - start};
+}
+
+Span<const Edge> Graph::forward_edges(EntityId head, RelationId rel) const {
+    struct Comp {
+        bool operator()(const Edge& e, std::uint32_t rel) const {
+            return e.relation < rel;
+        }
+        bool operator()(std::uint32_t rel, const Edge& e) const {
+            return rel < e.relation;
+        }
+    };
+
+    const std::uint32_t start = triples_.offsets[head];
+    const std::uint32_t end   = triples_.offsets[head + 1];
+    const auto [first, last] = std::equal_range(triples_.edges.data() + start,
+                                                triples_.edges.data() + end,
+                                                rel,
+                                                Comp{});
+    return {first, static_cast<std::size_t>(std::distance(first, last))};
 }
 
 Span<const TokenId> Graph::entity_tokens(EntityId head) const {

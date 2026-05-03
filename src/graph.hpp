@@ -230,12 +230,21 @@ public:
     /* --- Forward adjacency --- */
 
     /*
-     * Zero-copy view over the outgoing edges of head. Aliases this
-     * Graph's CSR storage and stays valid for the Graph's lifetime.
-     * Empty if head has no outgoing edges. UB if head is not a valid
-     * EntityId.
+     * Zero-copy view over the outgoing edges of head, sorted by relation.
+     * Aliases this Graph's CSR storage and stays valid for the Graph's
+     * lifetime. Empty if head has no outgoing edges. UB if head is not a
+     * valid EntityId.
      */
     Span<const Edge> forward_edges(EntityId head) const;
+
+    /*
+     * Zero-copy view over the outgoing edges of head with relation == rel.
+     * Aliases this Graph's CSR storage and stays valid for the Graph's
+     * lifetime. Binary-searches the head's slice; O(log k) where k =
+     * fanout. Empty if head has no outgoing edges, or if none of head's
+     * edges carry rel. UB if head is not a valid EntityId.
+     */
+    Span<const Edge> forward_edges(EntityId head, RelationId rel) const;
 
     /* --- Token data (requires bind_to_model) --- */
 
