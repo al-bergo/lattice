@@ -2,6 +2,7 @@ add_library(lattice
     arena.cpp
     graph.cpp
     lattice.cpp
+    bias.cpp
 )
 
 target_include_directories(lattice

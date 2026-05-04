@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lattice_tests
     test_arena.cpp
     test_graph.cpp
+    test_bias.cpp
 )
 
 target_link_libraries(lattice_tests
