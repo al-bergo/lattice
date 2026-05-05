@@ -1,6 +1,7 @@
 #ifndef LATTICE_BIAS_HPP
 #define LATTICE_BIAS_HPP
 
+#include "config.hpp"
 #include "graph.hpp"
 
 #include <vector>
@@ -13,7 +14,7 @@ namespace lattice {
  */
 class RecencyWindow {
   public:
-    explicit RecencyWindow(std::size_t sz); 
+    explicit RecencyWindow(std::size_t sz);
 
     /* --- Modifiers --- */
 
@@ -38,7 +39,36 @@ class RecencyWindow {
     std::size_t head_ = 0;  // next write position
     std::size_t size_ = 0;  // entries in flight, <= buf_.size()
 };
-    
+
+/*
+ * Note: logit biasing is not applied to the whole entity's sequence.
+ * Doing so might cause to overweight long entities (entities
+ * composed by lots of tokens) at the expenses of others.
+ */
+struct BiasEntry {
+    TokenId token;  // first token ID of a target entity
+    float   delta;  // the bias to add
+};
+
+/*
+ * Build a vector indexed by EntityId where entry[e] is the first
+ * token of g.entity_tokens(e). Requires g.bind_to_model has run.
+ */
+std::vector<TokenId> BuildFirstTokenCache(const Graph& graph);
+
+/*
+ * Build a vector of BiasEntry used to bias the logits during
+ * decoding, before the sampling step.
+ *
+ * The returned list is sparse: only tokens with a non-zero delta appear.
+ * Per-target deltas are capped at cfg.bias_cap.
+ */
+std::vector<BiasEntry> ComputeBiases(const Graph& graph,
+                                     Span<const TokenId> first_tokens_of,
+                                     const RecencyWindow& window,
+                                     StateId ac_state,
+                                     const LatticeConfig& config);
+
 }  // lattice
 
 #endif  // LATTICE_BIAS_HPP

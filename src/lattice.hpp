@@ -8,27 +8,12 @@
 #include <vector>
 
 #include "arena.hpp"
+#include "config.hpp"
 #include "span.hpp"
 
 namespace lattice {
 
 using TokenId = int32_t;
-
-struct ModelConfig {
-    int32_t n_ctx = 2048;  // context window size
-};
-
-struct SamplerConfig {
-    float temperature = 1.0f;  // 0 = greedy (argmax)
-    float top_p = 0.9f;        // nucleus sampling threshold
-    uint64_t seed = 0;         // 0 = use random seed
-};
-
-struct GenerateConfig {
-    int32_t max_prompt_tokens = 1024;
-    int32_t max_output_tokens = 256;
-    SamplerConfig sampler;
-};
 
 /*
  * Wrapper around llama.cpp model and context. Owns all llama resources.
