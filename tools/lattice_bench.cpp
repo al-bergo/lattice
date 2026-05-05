@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "arena.hpp"
-#include "lattice.hpp"
+#include "model.hpp"
 
 using namespace lattice;
 using Clock = std::chrono::steady_clock;

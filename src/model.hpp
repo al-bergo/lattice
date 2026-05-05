@@ -1,5 +1,5 @@
-#ifndef LATTICE_HPP
-#define LATTICE_HPP
+#ifndef LATTICE_MODEL_HPP
+#define LATTICE_MODEL_HPP
 
 #include <cstdint>
 #include <memory>
@@ -80,4 +80,4 @@ private:
 
 }  // namespace lattice
 
-#endif  // LATTICE_HPP
+#endif  // LATTICE_MODEL_HPP

@@ -8,7 +8,7 @@
 #include <string>
 
 #include "arena.hpp"
-#include "lattice.hpp"
+#include "model.hpp"
 
 using namespace lattice;
 

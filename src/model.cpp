@@ -1,4 +1,4 @@
-#include "lattice.hpp"
+#include "model.hpp"
 
 #include <algorithm>
 #include <cassert>

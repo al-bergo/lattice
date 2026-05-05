@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "lattice.hpp"
+#include "model.hpp"
 #include "span.hpp"
 
 namespace lattice {
