@@ -182,10 +182,16 @@ StateId AhoCorasick::step(StateId state, TokenId token) const {
     }
 }
 
-Span<const EntityId> AhoCorasick::matches_at(StateId state) const {
+Span<const EntityId> AhoCorasick::matches_at(StateId state) const noexcept {
     const std::uint32_t start = matches_.offsets[state];
     const std::uint32_t end   = matches_.offsets[state + 1];
     return {matches_.data.data() + start, end - start};
+}
+
+Span<const Transition> AhoCorasick::outgoing_at(StateId state) const noexcept {
+    const std::uint32_t start = goto_edges_.offsets[state];
+    const std::uint32_t end   = goto_edges_.offsets[state + 1];
+    return {goto_edges_.data.data() + start, end - start};
 }
 
 Graph Graph::load(const std::string& path) {

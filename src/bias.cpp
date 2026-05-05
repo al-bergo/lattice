@@ -41,13 +41,20 @@ std::vector<BiasEntry> ComputeBiases(const Graph& g,
                                      const RecencyWindow& wdw,
                                      StateId ac_state,
                                      const LatticeConfig& cfg) {
-    (void)ac_state;  // unused on the recency path
-
-    /* Each window entity adds +bias_strength to the first token of
-     * every one of its forward neighbours; contributions landing on
-     * the same target accumulate. Per-target totals are clamped in
-     * the second pass below. */
     std::unordered_map<TokenId, float> scratch;
+    const auto& ac = g.automaton();
+
+    const bool completion_path =
+        cfg.completion_bias &&            /* path enabled */
+        ac_state != 0 &&                  /* non-root, mid-pattern */
+        ac.matches_at(ac_state).empty();  /* no completed match yet */
+
+    /* completion */
+    if (completion_path)
+        for (const Transition& t : ac.outgoing_at(ac_state))
+            scratch[t.token] += cfg.bias_strength;
+
+    /* recency */
     for (const EntityId e : wdw.view())
         for (const Edge& edge : g.forward_edges(e))
             scratch[first_tokens_of[edge.tail]] += cfg.bias_strength;

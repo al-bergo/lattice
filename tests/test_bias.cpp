@@ -156,7 +156,7 @@ TEST_F(ComputeBiasesTest, EmptyOnEmptyRecency) {
     EXPECT_TRUE(biases.empty());
 }
 
-TEST_F(ComputeBiasesTest, RecencyOneHopBoostsTargets) {
+TEST_F(ComputeBiasesTest, RecencyBias_OneHopBoostsTargets) {
     const LatticeConfig cfg;
     RecencyWindow wdw(cfg.recency_window_k);
 
@@ -216,6 +216,156 @@ TEST_F(ComputeBiasesTest, RespectsCap) {
 
     const TokenId paris_first = first_token_of_[graph_->entity_id("Paris")];
     EXPECT_FLOAT_EQ(DeltaForToken(biases, paris_first), cfg.bias_cap);
+}
+
+TEST_F(ComputeBiasesTest, CompletionBias_WhenDisabledDoesNothing) {
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = false;
+    const RecencyWindow empty_wdw(cfg.recency_window_k);
+    const auto& ac = graph_->automaton();
+
+    /* Paris has token sequence [1, 2]; stepping on 1, we do not expect
+     * a boost on token 2 because completion path is disabled. */
+    const StateId s = ac.step(ac.initial_state(), 1);
+
+    const auto biases = ComputeBiases(*graph_, first_tokens(), empty_wdw, s, cfg);
+    EXPECT_TRUE(biases.empty());
+}
+
+TEST_F(ComputeBiasesTest, CompletionBias_AtRootDoesNothing) {
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = true;
+    const RecencyWindow empty_wdw(cfg.recency_window_k);
+
+    /* ac_state == 0 is the trie root. The completion path is gated
+     * off at root since "mid-pattern" requires a non-root state. */
+    const auto biases = ComputeBiases(*graph_, first_tokens(), empty_wdw,
+                                      /*ac_state=*/0, cfg);
+    EXPECT_TRUE(biases.empty());
+}
+
+TEST_F(ComputeBiasesTest, CompletionBias_MidPatternBoostNextTokens) {
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = true;
+    const RecencyWindow empty_wdw(cfg.recency_window_k);
+    const auto& ac = graph_->automaton();
+
+    /* Paris has token sequence [1, 2];
+     * Stepping on 1, we expect a boost on token 2. */
+    const StateId s = ac.step(ac.initial_state(), 1);
+
+    const auto biases = ComputeBiases(*graph_, first_tokens(), empty_wdw, s, cfg);
+
+    ASSERT_EQ(biases.size(), 1U);
+    EXPECT_FLOAT_EQ(DeltaForToken(biases, 2), cfg.bias_strength);
+}
+
+TEST_F(ComputeBiasesTest, CompletionBias_AtMatchTerminalDoesNothing) {
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = true;
+    const RecencyWindow empty_wdw(cfg.recency_window_k);
+    const auto& ac = graph_->automaton();
+
+    /* Paris has token sequence [1, 2];
+     * Stepping on 1, then 2, the pattern is complete hence
+     * there are no tokens to boost. */
+    const StateId s = ac.step(ac.step(ac.initial_state(), 1), 2);
+
+    const auto biases = ComputeBiases(*graph_, first_tokens(), empty_wdw, s, cfg);
+
+    EXPECT_TRUE(biases.empty());
+}
+
+/*
+ * Recency and completion paths can land on the same target token: a
+ * graph A -rel-> B with A=[1], B=[7], C=[3, 7] makes pushing A bump
+ * B's first token (7), and stepping the AC on 3 lands in C's prefix
+ * state whose outgoing transition is also on 7. Both contributions
+ * must sum into the same scratch slot.
+ */
+TEST(ComputeBiasesAccumTest, CompletionBias_AndRecencyAccumulate) {
+    const auto path = std::string(::testing::TempDir()) + "/lattice_accum_test.tsv";
+    {
+        std::ofstream out(path);
+        out << "A\trel\tB\n"
+            << "C\trel\tB\n";
+    }
+
+    FakeTokenizer fake;
+    fake.table["A"] = {1};
+    fake.table["B"] = {7};
+    fake.table["C"] = {3, 7};
+
+    Graph g = Graph::load(path);
+    g.bind_to_model(fake);
+    const auto cache = BuildFirstTokenCache(g);
+    const Span<const TokenId> tokens{cache.data(), cache.size()};
+
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = true;
+
+    RecencyWindow wdw(cfg.recency_window_k);
+    wdw.push(g.entity_id("A"));
+
+    const auto& ac  = g.automaton();
+    const StateId s = ac.step(ac.initial_state(), 3);
+
+    const auto biases = ComputeBiases(g, tokens, wdw, s, cfg);
+    EXPECT_FLOAT_EQ(DeltaForToken(biases, 7), 2.0f * cfg.bias_strength);
+
+    std::remove(path.c_str());
+}
+
+/*
+ * A state can be both a terminal (some pattern ends here) and an
+ * interior (a longer pattern continues from here): A=[10] is a
+ * prefix of B=[10, 20]. The completion gate suppresses the path
+ * whenever matches_at(s) is non-empty, regardless of outgoing
+ * transitions. No biases should be produced.
+ */
+TEST(ComputeBiasesAccumTest, CompletionBias_AtTerminalWithChildrenBoostNothing) {
+    const auto path = std::string(::testing::TempDir()) + "/lattice_term_test.tsv";
+    {
+        std::ofstream out(path);
+        out << "A\trel\tB\n";
+    }
+
+    FakeTokenizer fake;
+    fake.table["A"] = {10};
+    fake.table["B"] = {10, 20};
+
+    Graph g = Graph::load(path);
+    g.bind_to_model(fake);
+    const auto cache = BuildFirstTokenCache(g);
+    const Span<const TokenId> tokens{cache.data(), cache.size()};
+
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.5f;
+    cfg.bias_cap        = 10.0f;
+    cfg.completion_bias = true;
+
+    const RecencyWindow empty_wdw(cfg.recency_window_k);
+    const auto& ac  = g.automaton();
+    const StateId s = ac.step(ac.initial_state(), 10);
+
+    /* Sanity: this state is both a terminal AND has a child. */
+    ASSERT_FALSE(ac.matches_at(s).empty());
+    ASSERT_FALSE(ac.outgoing_at(s).empty());
+
+    const auto biases = ComputeBiases(g, tokens, empty_wdw, s, cfg);
+    EXPECT_TRUE(biases.empty());
+
+    std::remove(path.c_str());
 }
 
 }  // namespace

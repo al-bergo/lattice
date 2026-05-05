@@ -60,8 +60,16 @@ std::vector<TokenId> BuildFirstTokenCache(const Graph& graph);
  * Build a vector of BiasEntry used to bias the logits during
  * decoding, before the sampling step.
  *
+ * Two sources accumulate bias per-target:
+ *   - Recency: each entity in window contributes +bias_strength to
+ *     the first token of every one of its forward neighbours.
+ *   - Completion: when config.completion_bias is set and ac_state is
+ *     mid-pattern (non-root, no completed match here),
+ *     +bias_strength is added to every token that would advance the
+ *     AC state one step further into the trie.
+ *
  * The returned list is sparse: only tokens with a non-zero delta appear.
- * Per-target deltas are capped at cfg.bias_cap.
+ * Per-target deltas are capped at config.bias_cap.
  */
 std::vector<BiasEntry> ComputeBiases(const Graph& graph,
                                      Span<const TokenId> first_tokens_of,

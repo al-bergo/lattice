@@ -351,6 +351,53 @@ TEST(AhoCorasickTest, GotoMissOnIntermediateWalksFailToRoot) {
     EXPECT_EQ(s, 0u);
 }
 
+TEST(AhoCorasickTest, OutgoingFromRootEnumeratesAllInitialTokens) {
+    // Three patterns starting with distinct tokens: root must expose
+    // exactly one transition per pattern, on each pattern's first token.
+    AhoCorasick ac = AhoCorasick::build(MakeTokenIndex({
+        {10, 20},
+        {30},
+        {40, 50, 60},
+    }));
+
+    Span<const Transition> out = ac.outgoing_at(ac.initial_state());
+    ASSERT_EQ(out.size(), 3u);
+
+    std::vector<TokenId> tokens;
+    for (const Transition& t : out) tokens.push_back(t.token);
+    std::sort(tokens.begin(), tokens.end());
+    EXPECT_EQ(tokens[0], 10);
+    EXPECT_EQ(tokens[1], 30);
+    EXPECT_EQ(tokens[2], 40);
+}
+
+TEST(AhoCorasickTest, OutgoingFromTerminalCanBeEmpty) {
+    // Pattern [10, 20]: the [10, 20] terminal has no children in the
+    // trie, so its outgoing slice is empty.
+    AhoCorasick ac = AhoCorasick::build(MakeTokenIndex({{10, 20}}));
+
+    StateId terminal = ac.step(ac.step(ac.initial_state(), 10), 20);
+    EXPECT_TRUE(ac.outgoing_at(terminal).empty());
+}
+
+TEST(AhoCorasickTest, OutgoingSortedByToken) {
+    // Three patterns share the [5] prefix; their continuations (1, 9, 3)
+    // are inserted out of order. outgoing_at must report them sorted by
+    // token (CSR layout invariant relied on by step's early-break).
+    AhoCorasick ac = AhoCorasick::build(MakeTokenIndex({
+        {5, 1},
+        {5, 9},
+        {5, 3},
+    }));
+
+    StateId s5 = ac.step(ac.initial_state(), 5);
+    Span<const Transition> out = ac.outgoing_at(s5);
+    ASSERT_EQ(out.size(), 3u);
+    EXPECT_EQ(out[0].token, 1);
+    EXPECT_EQ(out[1].token, 3);
+    EXPECT_EQ(out[2].token, 9);
+}
+
 /* --- bind_to_model --- */
 
 TEST_F(GraphTsvTest, BindToModelPopulatesTokenIndex) {

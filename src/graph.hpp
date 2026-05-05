@@ -156,7 +156,15 @@ public:
      * whose suffix is a shorter entity). UB if state is not a valid
      * StateId from this automaton.
      */
-    Span<const EntityId> matches_at(StateId state) const;
+    Span<const EntityId> matches_at(StateId state) const noexcept;
+
+    /*
+     * Zero-copy view of the goto edges originating from state. Empty
+     * when state has no outgoing transitions (a leaf in the trie).
+     * Edges are sorted by token within the slice. UB if state is not
+     * a valid StateId from this automaton.
+     */
+    Span<const Transition> outgoing_at(StateId state) const noexcept;
 
 private:
     /* Failure links, indexed by state. */
