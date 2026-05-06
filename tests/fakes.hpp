@@ -2,6 +2,8 @@
 #define LATTICE_TESTS_FAKES_HPP
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -26,6 +28,43 @@ struct FakeTokenizer {
         const auto& toks = table.at(std::string(text));
         std::copy(toks.begin(), toks.end(), out.begin());
         return toks.size();
+    }
+};
+
+/*
+ * Stand-in for lattice::Model in Decoder tests. Provides the subset
+ * of Model's API that Decoder::generate calls (vocab_size, eos_token,
+ * tokenize, forward_pass, get_logits) without loading a GGUF.
+ *
+ * tokenize ignores the prompt text and yields the hand-wired
+ * prompt_tokens. forward_pass advances forward_calls; get_logits
+ * returns scripted_logits[forward_calls - 1]. Decoder calls
+ * forward_pass once at prefill and then once per generated token, so
+ * scripted_logits[i] is the logit vector the decoder reads on
+ * iteration i of its loop.
+ */
+struct MockModel {
+    std::int32_t                    n_vocab       = 0;
+    TokenId                         eos           = -1;
+    std::vector<TokenId>            prompt_tokens;
+    std::vector<std::vector<float>> scripted_logits;
+    std::size_t                     forward_calls = 0;
+
+    std::int32_t vocab_size() const { return n_vocab; }
+    TokenId      eos_token()  const { return eos; }
+
+    std::size_t tokenize(std::string_view /*text*/, Span<TokenId> out,
+                         bool /*add_bos*/) const {
+        std::copy(prompt_tokens.begin(), prompt_tokens.end(), out.begin());
+        return prompt_tokens.size();
+    }
+
+    void forward_pass(Span<const TokenId> /*tokens*/) { ++forward_calls; }
+
+    /* Precondition: forward_pass has been called at least once. */
+    Span<const float> get_logits() const {
+        const auto& v = scripted_logits.at(forward_calls - 1);
+        return {v.data(), v.size()};
     }
 };
 

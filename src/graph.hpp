@@ -225,6 +225,9 @@ public:
     std::size_t num_relations() const noexcept { return relation_names_.size(); }
     std::size_t num_triples()   const noexcept { return triples_.edges.size(); }
 
+    /* True after bind_to_model has run. */
+    bool is_bound() const noexcept { return bound_to_model_; }
+
     /* --- Name <-> ID lookup --- */
 
     // Throws std::out_of_range if the name was not seen during loading.

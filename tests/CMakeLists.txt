@@ -11,6 +11,7 @@ add_executable(lattice_tests
     test_arena.cpp
     test_graph.cpp
     test_bias.cpp
+    test_decoder.cpp
 )
 
 target_link_libraries(lattice_tests

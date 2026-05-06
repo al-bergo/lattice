@@ -5,9 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <vector>
 
-#include "arena.hpp"
 #include "config.hpp"
 #include "span.hpp"
 
@@ -61,15 +59,10 @@ public:
     int32_t vocab_size() const;
 
     /*
-     * Autoregressive generation. Tokenizes the prompt, prefills, then
-     * samples tokens until max_output_tokens or EOS. Returned vector
-     * contains generated tokens only — the prompt is not included.
+     * Wraps llama_vocab_eos(). End-of-sequence token id for the
+     * model's vocabulary; the decoder loop terminates on it.
      */
-    std::vector<TokenId> generate(
-        std::string_view prompt,
-        Arena& arena,
-        const GenerateConfig& config = {}
-    );
+    TokenId eos_token() const;
 
 private:
     Model();

@@ -71,22 +71,9 @@ int main(int argc, char** argv) {
 
     try {
         Model model = Model::load(args.model_path);
-
-        GenerateConfig gen_config;
-        gen_config.max_output_tokens = args.max_output_tokens;
-        gen_config.sampler.temperature = args.temperature;
-        gen_config.sampler.top_p = args.top_p;
-        gen_config.sampler.seed = args.seed;
-
-        // 16 MB arena: plenty for sampling scratch buffers
-        Arena arena(16 * 1024 * 1024);
-
-        std::cout << args.prompt << std::flush;
-
-        std::vector<TokenId> output = model.generate(args.prompt, arena, gen_config);
-        std::string text = model.detokenize({output.data(), output.size()});
-
-        std::cout << text << "\n";
+        (void)model;
+        throw std::runtime_error(
+            "lattice_cli: generation is temporarily unavailable >:/");
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 1;

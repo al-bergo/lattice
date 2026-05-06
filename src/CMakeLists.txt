@@ -3,6 +3,7 @@ add_library(lattice
     graph.cpp
     model.cpp
     bias.cpp
+    decoder.cpp
 )
 
 target_include_directories(lattice
