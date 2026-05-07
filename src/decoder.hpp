@@ -83,9 +83,13 @@ Decoder<ModelType>::Decoder(ModelType& model,
 
 template <typename ModelType>
 std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena& arena) {
+    const AhoCorasick& ac = graph_.automaton();
+    StateId ac_state = ac.initial_state();
+    RecencyWindow wdw(cfg_.recency_window_k);
+    std::vector<TokenId> output;
+    output.reserve(cfg_.gen_cfg.max_output_tokens);
     const int     n_vocab   = model_.vocab_size();
     const TokenId eos_token = model_.eos_token();
-
     std::mt19937_64 rng(cfg_.gen_cfg.sampler.seed == 0
                         ? std::random_device{}()
                         : cfg_.gen_cfg.sampler.seed);
@@ -95,16 +99,20 @@ std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena
     const std::size_t n_prompt  = model_.tokenize(prompt, prompt_tokens, /*add_bos=*/true);
     model_.forward_pass({prompt_tokens.data(), n_prompt});
 
-    std::vector<TokenId> output;
-    output.reserve(cfg_.gen_cfg.max_output_tokens);
-
+    /* decode loop */
     for (int32_t i = 0; i < cfg_.gen_cfg.max_output_tokens; ++i) {
         Span<const float> raw_logits = model_.get_logits();
         Span<float>       logits     = arena.alloc_span<float>(n_vocab);
         std::copy(raw_logits.begin(), raw_logits.end(), logits.begin());
 
-        /* Bias application is wired in a later sub-step; the harness
-         * runs vanilla so the loop and its tests can land first. */
+        /* graph-conditioned logit biasing */
+        const auto biases = ComputeBiases(
+                graph_,
+                {first_token_of_.data(), first_token_of_.size()},
+                wdw,
+                ac_state,
+                cfg_);
+        for (const auto& [tok, delta] : biases) logits[tok] += delta;
 
         TokenId next;
         if (cfg_.gen_cfg.sampler.temperature == 0.0f) {
@@ -117,8 +125,11 @@ std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena
         }
 
         if (next == eos_token) break;
-        output.push_back(next);
 
+        ac_state = ac.step(ac_state, next);
+        for (EntityId e : ac.matches_at(ac_state)) wdw.push(e);
+
+        output.push_back(next);
         model_.forward_pass({&next, 1});
     }
 
