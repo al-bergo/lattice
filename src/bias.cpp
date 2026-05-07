@@ -1,6 +1,7 @@
 #include "bias.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace lattice {
@@ -64,6 +65,35 @@ std::vector<BiasEntry> ComputeBiases(const Graph& g,
     for (const auto& [tok, delta] : scratch)
         out.push_back({tok, std::min(delta, cfg.bias_cap)});
     return out;
+}
+
+BiasContext::BiasContext(const Graph& graph, const LatticeConfig& cfg)
+    : graph_(graph),
+      cfg_(cfg),
+      first_token_of_(),
+      ac_state_(),
+      wdw_(cfg.recency_window_k) {
+    if (!graph.is_bound())
+        throw std::logic_error("BiasContext requires a graph bound to a model");
+    first_token_of_ = BuildFirstTokenCache(graph);
+    ac_state_       = graph.automaton().initial_state();
+}
+
+std::size_t BiasContext::apply_to(Span<float> logits) const {
+    const auto biases = ComputeBiases(
+        graph_,
+        {first_token_of_.data(), first_token_of_.size()},
+        wdw_,
+        ac_state_,
+        cfg_);
+    for (const auto& [tok, delta] : biases) logits[tok] += delta;
+    return biases.size();
+}
+
+void BiasContext::consume(TokenId tok) {
+    const auto& ac = graph_.automaton();
+    ac_state_ = ac.step(ac_state_, tok);
+    for (EntityId e : ac.matches_at(ac_state_)) wdw_.push(e);
 }
 
 }  // lattice

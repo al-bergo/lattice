@@ -30,12 +30,6 @@ TokenId SampleTopP(float* probs, int n_vocab, float top_p,
 
 }  // namespace detail
 
-/*
- * Test-only access. Defined inside test translation units;
- * friended by Decoder so tests can probe private state.
- */
-struct DecoderTestAccess;
-
 /* Stats from one Decoder::generate call */
 struct GenerateStats {
     std::size_t biased_steps = 0;  // number of decode iterations where bias
@@ -50,11 +44,13 @@ struct GenerateResult {
 
 /*
  * Pairs a Model with a Graph and runs graph-conditioned decoding.
- * It holds non-owning references to both.
- * The Model's KV cache is the per-stream state; the Graph is shared
- * and read-only. With cfg_.bias_strength == 0 the bias step degenerates
- * to a no-op; the loop reduces exactly to vanilla, un-biased sampling.
- * There is no separate unbiased path.
+ * Holds non-owning references to both. The Model's KV cache is the
+ * per-stream state; the Graph is shared and read-only.
+ *
+ * Bias state lives in BiasContext (see bias.hpp) and is constructed
+ * fresh per generate() call. With cfg_.bias_strength == 0 the bias
+ * step degenerates to a no-op; the loop reduces to vanilla, un-biased
+ * sampling.
  *
  * Templated on ModelType so tests can substitute a MockModel.
  */
@@ -72,12 +68,9 @@ public:
     GenerateResult generate(std::string_view prompt, Arena& arena);
 
 private:
-    ModelType&           model_;
-    Graph&               graph_;
-    LatticeConfig        cfg_;
-    std::vector<TokenId> first_token_of_;
-
-    friend struct DecoderTestAccess;
+    ModelType&    model_;
+    Graph&        graph_;
+    LatticeConfig cfg_;
 };
 
 /* --- Inline template definitions --- */
@@ -91,14 +84,11 @@ Decoder<ModelType>::Decoder(ModelType& model,
       cfg_(cfg) {
     if (!graph.is_bound())
         throw std::logic_error("Decoder requires a graph bound to a model");
-    first_token_of_ = BuildFirstTokenCache(graph);
 }
 
 template <typename ModelType>
 GenerateResult Decoder<ModelType>::generate(std::string_view prompt, Arena& arena) {
-    const AhoCorasick& ac = graph_.automaton();
-    StateId ac_state = ac.initial_state();
-    RecencyWindow wdw(cfg_.recency_window_k);
+    BiasContext bias(graph_, cfg_);
     GenerateResult result;
     result.tokens.reserve(cfg_.gen_cfg.max_output_tokens);
     const int     n_vocab   = model_.vocab_size();
@@ -118,15 +108,8 @@ GenerateResult Decoder<ModelType>::generate(std::string_view prompt, Arena& aren
         Span<float>       logits     = arena.alloc_span<float>(n_vocab);
         std::copy(raw_logits.begin(), raw_logits.end(), logits.begin());
 
-        /* graph-conditioned logit biasing */
-        const auto biases = ComputeBiases(
-                graph_,
-                {first_token_of_.data(), first_token_of_.size()},
-                wdw,
-                ac_state,
-                cfg_);
-        for (const auto& [tok, delta] : biases) logits[tok] += delta;
-        if (!biases.empty()) ++result.stats.biased_steps;
+        const std::size_t n_biased = bias.apply_to(logits);
+        if (n_biased > 0) ++result.stats.biased_steps;
 
         TokenId next;
         if (cfg_.gen_cfg.sampler.temperature == 0.0f) {
@@ -140,9 +123,7 @@ GenerateResult Decoder<ModelType>::generate(std::string_view prompt, Arena& aren
 
         if (next == eos_token) break;
 
-        ac_state = ac.step(ac_state, next);
-        for (EntityId e : ac.matches_at(ac_state)) wdw.push(e);
-
+        bias.consume(next);
         result.tokens.push_back(next);
         model_.forward_pass({&next, 1});
     }

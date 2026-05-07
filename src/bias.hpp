@@ -77,6 +77,38 @@ std::vector<BiasEntry> ComputeBiases(const Graph& graph,
                                      StateId ac_state,
                                      const LatticeConfig& config);
 
+/*
+ * Stateful wrapper around ComputeBiases. Owns the first-token cache,
+ * the AC state, and the recency window for one decoding stream.
+ * Holds a non-owning reference to graph; the graph must outlive the
+ * BiasContext and must be bound to a model.
+ */
+class BiasContext {
+public:
+    BiasContext(const Graph& graph, const LatticeConfig& cfg);
+
+    /*
+     * Add bias deltas to logits in place. Returns the count of
+     * distinct tokens that received a contribution (0 means bias was
+     * inactive this step). Call before sampling or scoring.
+     */
+    std::size_t apply_to(Span<float> logits) const;
+
+    /*
+     * Advance state after the engine emits or scores tok: step the AC,
+     * push any newly-matched entities to the recency window. Call after
+     * sampling or scoring.
+     */
+    void consume(TokenId tok);
+
+private:
+    const Graph&         graph_;
+    LatticeConfig        cfg_;
+    std::vector<TokenId> first_token_of_;
+    StateId              ac_state_;
+    RecencyWindow        wdw_;
+};
+
 }  // lattice
 
 #endif  // LATTICE_BIAS_HPP

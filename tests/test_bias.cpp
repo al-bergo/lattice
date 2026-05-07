@@ -368,6 +368,107 @@ TEST(ComputeBiasesAccumTest, CompletionBias_AtTerminalWithChildrenBoostNothing) 
     std::remove(path.c_str());
 }
 
+/*
+ * Four-triple graph (Paris -capital_of-> France, France -continent->
+ * Europe, Eiffel_Tower -located_in-> {Paris, France}) bound to a
+ * FakeTokenizer. Each test gets a fresh graph plus a default cfg with
+ * bias_strength = 1.5 and bias_cap = 10.0; tests flip the path flags
+ * they care about.
+ */
+class BiasContextTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        path_ = std::string(::testing::TempDir()) + "/lattice_bias_ctx_test.tsv";
+        {
+            std::ofstream out(path_);
+            out << "Paris\tcapital_of\tFrance\n"
+                << "France\tcontinent\tEurope\n"
+                << "Eiffel_Tower\tlocated_in\tParis\n"
+                << "Eiffel_Tower\tlocated_in\tFrance\n";
+        }
+
+        fake_.table["Paris"]        = {1, 2};
+        fake_.table["France"]       = {3, 4};
+        fake_.table["Europe"]       = {5};
+        fake_.table["Eiffel_Tower"] = {6, 7, 8, 9};
+
+        graph_ = Graph::load(path_);
+        graph_->bind_to_model(fake_);
+
+        cfg_.bias_strength = 1.5f;
+        cfg_.bias_cap      = 10.0f;
+    }
+
+    void TearDown() override {
+        std::remove(path_.c_str());
+    }
+
+    std::string          path_;
+    FakeTokenizer        fake_;
+    std::optional<Graph> graph_;
+    LatticeConfig        cfg_;
+};
+
+TEST_F(BiasContextTest, NoBiasOnInitialState) {
+    BiasContext bias(*graph_, cfg_);
+
+    std::vector<float> logits(16, 0.0f);
+    const std::size_t n_biased = bias.apply_to({logits.data(), logits.size()});
+
+    EXPECT_EQ(n_biased, 0U);
+}
+
+TEST_F(BiasContextTest, ConsumingEntityPopulatesRecency) {
+    cfg_.completion_bias = false;  // recency only
+    BiasContext bias(*graph_, cfg_);
+
+    /* Walk through Paris's tokens. After the second consume, the AC
+     * matches Paris and pushes it into the recency window. */
+    bias.consume(1);  // Paris[0]
+    bias.consume(2);  // Paris[1] -> Paris matched
+
+    std::vector<float> logits(16, 0.0f);
+    const std::size_t n_biased = bias.apply_to({logits.data(), logits.size()});
+
+    /* Paris -capital_of-> France: France[0] = 3 should be biased.
+     * Pin only that consume() routed Paris into recency; the exact
+     * delta is the bias-arithmetic concern, tested elsewhere. */
+    EXPECT_GT(n_biased, 0U);
+    EXPECT_GT(logits[3], 0.0f);
+}
+
+TEST_F(BiasContextTest, CompletionBiasFiresMidPattern) {
+    cfg_.completion_bias = true;
+    BiasContext bias(*graph_, cfg_);
+
+    /* One token into Paris: AC is mid-pattern, no completed match.
+     * Completion bias should target the next token of Paris (= 2).
+     * Exact delta is the bias-arithmetic concern, tested elsewhere. */
+    bias.consume(1);  // Paris[0]
+
+    std::vector<float> logits(16, 0.0f);
+    const std::size_t n_biased = bias.apply_to({logits.data(), logits.size()});
+
+    EXPECT_GT(n_biased, 0U);
+    EXPECT_GT(logits[2], 0.0f);
+}
+
+TEST_F(BiasContextTest, ThrowsOnUnboundGraph) {
+    const auto path = std::string(::testing::TempDir()) + "/lattice_bias_ctx_unbound.tsv";
+    {
+        std::ofstream out(path);
+        out << "Paris\tcapital_of\tFrance\n";
+    }
+
+    Graph unbound = Graph::load(path);
+    ASSERT_FALSE(unbound.is_bound());
+
+    LatticeConfig cfg{};
+    EXPECT_THROW(BiasContext(unbound, cfg), std::logic_error);
+
+    std::remove(path.c_str());
+}
+
 }  // namespace
 }  // lattice
 

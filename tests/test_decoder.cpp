@@ -13,18 +13,6 @@
 #include "graph.hpp"
 
 namespace lattice {
-
-/*
- * Friend hook on Decoder. Lets tests read first_token_of_ without
- * exposing it on the production API.
- */
-struct DecoderTestAccess {
-    template <typename M>
-    static Span<const TokenId> first_token_of(const Decoder<M>& d) {
-        return {d.first_token_of_.data(), d.first_token_of_.size()};
-    }
-};
-
 namespace {
 
 /* Builds a flat logit vector with a single peak. */
@@ -72,18 +60,6 @@ protected:
     MockModel            mock_;
     LatticeConfig        cfg_;
 };
-
-TEST_F(DecoderFixture, ConstructorBuildsFirstTokenCache) {
-    Decoder<MockModel> dec(mock_, *graph_, cfg_);
-
-    const auto cache = DecoderTestAccess::first_token_of(dec);
-    ASSERT_EQ(cache.size(), graph_->num_entities());
-    for (EntityId e = 0; e < graph_->num_entities(); ++e) {
-        const auto tokens = graph_->entity_tokens(e);
-        ASSERT_FALSE(tokens.empty()) << "entity " << e << " has no tokens";
-        EXPECT_EQ(cache[e], tokens[0]) << "entity " << e;
-    }
-}
 
 TEST(DecoderConstructorTest, ThrowsOnUnboundGraph) {
     const auto path = std::string(::testing::TempDir()) + "/lattice_decoder_unbound.tsv";
