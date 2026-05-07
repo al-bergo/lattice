@@ -19,6 +19,9 @@ add_subdirectory(src)
 # CLI tools
 add_subdirectory(tools)
 
+# Benchmark harness library
+add_subdirectory(bench)
+
 # Tests
 option(LATTICE_BUILD_TESTS "Build tests" ON)
 if(LATTICE_BUILD_TESTS)

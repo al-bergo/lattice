@@ -12,11 +12,13 @@ add_executable(lattice_tests
     test_graph.cpp
     test_bias.cpp
     test_decoder.cpp
+    test_cloze.cpp
 )
 
 target_link_libraries(lattice_tests
     PRIVATE
         lattice
+        lattice_bench_lib
         GTest::gtest_main
 )
 
