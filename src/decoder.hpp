@@ -36,6 +36,18 @@ TokenId SampleTopP(float* probs, int n_vocab, float top_p,
  */
 struct DecoderTestAccess;
 
+/* Stats from one Decoder::generate call */
+struct GenerateStats {
+    std::size_t biased_steps = 0;  // number of decode iterations where bias
+                                   // shifted at least one token
+};
+
+/* Aggregate result type of Decoder::generate. Stats are always populated. */
+struct GenerateResult {
+    std::vector<TokenId> tokens;
+    GenerateStats        stats;
+};
+
 /*
  * Pairs a Model with a Graph and runs graph-conditioned decoding.
  * It holds non-owning references to both.
@@ -54,9 +66,10 @@ public:
     /*
      * Autoregressive inference loop: tokenize prompt, prefill, then sample
      * up to the configured max output tokens. Stops at EOS or the budget.
-     * Returns the generated tokens; neither prompt nor EOS is included.
+     * Returns the generated tokens (neither prompt nor EOS included) and
+     * the stats accumulated during this call.
      */
-    std::vector<TokenId> generate(std::string_view prompt, Arena& arena);
+    GenerateResult generate(std::string_view prompt, Arena& arena);
 
 private:
     ModelType&           model_;
@@ -82,12 +95,12 @@ Decoder<ModelType>::Decoder(ModelType& model,
 }
 
 template <typename ModelType>
-std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena& arena) {
+GenerateResult Decoder<ModelType>::generate(std::string_view prompt, Arena& arena) {
     const AhoCorasick& ac = graph_.automaton();
     StateId ac_state = ac.initial_state();
     RecencyWindow wdw(cfg_.recency_window_k);
-    std::vector<TokenId> output;
-    output.reserve(cfg_.gen_cfg.max_output_tokens);
+    GenerateResult result;
+    result.tokens.reserve(cfg_.gen_cfg.max_output_tokens);
     const int     n_vocab   = model_.vocab_size();
     const TokenId eos_token = model_.eos_token();
     std::mt19937_64 rng(cfg_.gen_cfg.sampler.seed == 0
@@ -113,6 +126,7 @@ std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena
                 ac_state,
                 cfg_);
         for (const auto& [tok, delta] : biases) logits[tok] += delta;
+        if (!biases.empty()) ++result.stats.biased_steps;
 
         TokenId next;
         if (cfg_.gen_cfg.sampler.temperature == 0.0f) {
@@ -129,11 +143,11 @@ std::vector<TokenId> Decoder<ModelType>::generate(std::string_view prompt, Arena
         ac_state = ac.step(ac_state, next);
         for (EntityId e : ac.matches_at(ac_state)) wdw.push(e);
 
-        output.push_back(next);
+        result.tokens.push_back(next);
         model_.forward_pass({&next, 1});
     }
 
-    return output;
+    return result;
 }
 
 }  // namespace lattice

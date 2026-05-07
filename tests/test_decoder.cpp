@@ -116,10 +116,10 @@ TEST_F(DecoderFixture, GenerateProducesScriptedTokens) {
     Arena arena(64 * 1024);
     const auto out = dec.generate("ignored", arena);
 
-    ASSERT_EQ(out.size(), 3U);
-    EXPECT_EQ(out[0], 5);
-    EXPECT_EQ(out[1], 6);
-    EXPECT_EQ(out[2], 7);
+    ASSERT_EQ(out.tokens.size(), 3U);
+    EXPECT_EQ(out.tokens[0], 5);
+    EXPECT_EQ(out.tokens[1], 6);
+    EXPECT_EQ(out.tokens[2], 7);
 }
 
 TEST_F(DecoderFixture, GenerateStopsAtEos) {
@@ -138,9 +138,9 @@ TEST_F(DecoderFixture, GenerateStopsAtEos) {
     const auto out = dec.generate("ignored", arena);
 
     /* EOS terminates the loop and is not part of the output. */
-    ASSERT_EQ(out.size(), 2U);
-    EXPECT_EQ(out[0], 5);
-    EXPECT_EQ(out[1], 6);
+    ASSERT_EQ(out.tokens.size(), 2U);
+    EXPECT_EQ(out.tokens[0], 5);
+    EXPECT_EQ(out.tokens[1], 6);
 }
 
 TEST_F(DecoderFixture, GenerateRespectsMaxOutputTokens) {
@@ -159,7 +159,7 @@ TEST_F(DecoderFixture, GenerateRespectsMaxOutputTokens) {
     Arena arena(64 * 1024);
     const auto out = dec.generate("ignored", arena);
 
-    EXPECT_EQ(out.size(), 3U);
+    EXPECT_EQ(out.tokens.size(), 3U);
 }
 
 /*
@@ -190,10 +190,10 @@ TEST_F(DecoderFixture, ZeroBiasStrengthLeavesLogitsUntouched) {
     Arena arena(64 * 1024);
     const auto out = dec.generate("ignored", arena);
 
-    ASSERT_EQ(out.size(), 3U);
-    EXPECT_EQ(out[0], 1);
-    EXPECT_EQ(out[1], 2);
-    EXPECT_EQ(out[2], 10);
+    ASSERT_EQ(out.tokens.size(), 3U);
+    EXPECT_EQ(out.tokens[0], 1);
+    EXPECT_EQ(out.tokens[1], 2);
+    EXPECT_EQ(out.tokens[2], 10);
 }
 
 /*
@@ -222,10 +222,10 @@ TEST_F(DecoderFixture, RecencyBiasShiftsArgmax) {
     Arena arena(64 * 1024);
     const auto out = dec.generate("ignored", arena);
 
-    ASSERT_EQ(out.size(), 3U);
-    ASSERT_EQ(out[0], 1);
-    ASSERT_EQ(out[1], 2);
-    EXPECT_EQ(out[2], 3);
+    ASSERT_EQ(out.tokens.size(), 3U);
+    ASSERT_EQ(out.tokens[0], 1);
+    ASSERT_EQ(out.tokens[1], 2);
+    EXPECT_EQ(out.tokens[2], 3);
 }
 
 /*
@@ -254,9 +254,9 @@ TEST_F(DecoderFixture, CompletionBiasMidPatternShiftsArgmax) {
     Arena arena(64 * 1024);
     const auto out = dec.generate("ignored", arena);
 
-    ASSERT_EQ(out.size(), 2U);
-    ASSERT_EQ(out[0], 1);
-    EXPECT_EQ(out[1], 2);
+    ASSERT_EQ(out.tokens.size(), 2U);
+    ASSERT_EQ(out.tokens[0], 1);
+    EXPECT_EQ(out.tokens[1], 2);
 }
 
 /*
@@ -282,9 +282,9 @@ TEST_F(DecoderFixture, EosStillTerminates) {
     const auto out = dec.generate("ignored", arena);
 
     /* Two tokens generated, then EOS terminates the loop. */
-    ASSERT_EQ(out.size(), 2U);
-    EXPECT_EQ(out[0], 1);
-    EXPECT_EQ(out[1], 2);
+    ASSERT_EQ(out.tokens.size(), 2U);
+    EXPECT_EQ(out.tokens[0], 1);
+    EXPECT_EQ(out.tokens[1], 2);
 }
 
 /*
@@ -345,8 +345,8 @@ TEST(DecoderMultiTargetTest, RecencyBiasMultiTargetAccumulationWorksEndToEnd) {
         Decoder<MockModel> dec(m, graph, cfg);
         Arena arena(64 * 1024);
         const auto out = dec.generate("ignored", arena);
-        ASSERT_EQ(out.size(), 7U);
-        EXPECT_EQ(out[6], 3);
+        ASSERT_EQ(out.tokens.size(), 7U);
+        EXPECT_EQ(out.tokens[6], 3);
     }
 
     /* Tight cap: contributions from Paris and Eiffel_Tower sum to 3.0,
@@ -357,11 +357,38 @@ TEST(DecoderMultiTargetTest, RecencyBiasMultiTargetAccumulationWorksEndToEnd) {
         Decoder<MockModel> dec(m, graph, cfg);
         Arena arena(64 * 1024);
         const auto out = dec.generate("ignored", arena);
-        ASSERT_EQ(out.size(), 7U);
-        EXPECT_EQ(out[6], 10);
+        ASSERT_EQ(out.tokens.size(), 7U);
+        EXPECT_EQ(out.tokens[6], 10);
     }
 
     std::remove(path.c_str());
+}
+
+/* biased_steps must count exactly the decode steps where bias fired. */
+TEST_F(DecoderFixture, BiasedStepsCountsActiveBiasOnly) {
+    cfg_.gen_cfg.max_output_tokens = 3;
+    cfg_.bias_strength             = 1.5f;
+    cfg_.bias_cap                  = 4.0f;
+    cfg_.completion_bias           = false;  // recency only, easier to reason about
+
+    /* Step 0: argmax = Paris[0]; AC at root, recency empty -> no bias.
+     * Step 1: argmax = Paris[1]; mid-Paris, completion off -> no bias.
+     *         After this step Paris is detected and pushed to recency.
+     * Step 2: argmax = 10; recency contains Paris -> bias fires on
+     *         France's first token (3). */
+    mock_.prompt_tokens   = {0};
+    mock_.scripted_logits = {
+        ArgmaxAt(mock_.n_vocab, 1),
+        ArgmaxAt(mock_.n_vocab, 2),
+        ArgmaxAt(mock_.n_vocab, 10),
+    };
+
+    Decoder<MockModel> dec(mock_, *graph_, cfg_);
+    Arena arena(64 * 1024);
+    const auto out = dec.generate("ignored", arena);
+
+    ASSERT_EQ(out.tokens.size(), 3U);
+    EXPECT_EQ(out.stats.biased_steps, 1U);
 }
 
 }  // namespace

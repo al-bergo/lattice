@@ -121,7 +121,9 @@ int main(int argc, char** argv) {
         Arena arena(64 * 1024 * 1024);
         const auto out = decoder.generate(args.prompt, arena);
 
-        std::cout << args.prompt << model.detokenize({out.data(), out.size()}) << "\n";
+        std::cout << args.prompt
+                  << model.detokenize({out.tokens.data(), out.tokens.size()})
+                  << "\n";
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 1;
