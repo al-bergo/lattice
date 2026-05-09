@@ -49,6 +49,7 @@ struct MockModel {
     std::vector<TokenId>            prompt_tokens;
     std::vector<std::vector<float>> scripted_logits;
     std::size_t                     forward_calls = 0;
+    std::size_t                     reset_calls   = 0;
 
     std::int32_t vocab_size() const { return n_vocab; }
     TokenId      eos_token()  const { return eos; }
@@ -60,6 +61,8 @@ struct MockModel {
     }
 
     void forward_pass(Span<const TokenId> /*tokens*/) { ++forward_calls; }
+
+    void reset_kv_cache() { ++reset_calls; forward_calls = 0; }
 
     /* Precondition: forward_pass has been called at least once. */
     Span<const float> get_logits() const {

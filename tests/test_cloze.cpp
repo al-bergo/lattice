@@ -10,6 +10,7 @@
 #include "cloze.hpp"
 #include "fakes.hpp"
 #include "graph.hpp"
+#include "score_util.hpp"
 #include "span.hpp"
 
 namespace lattice {
@@ -109,99 +110,97 @@ TEST_F(ClozeFixture, AnswerTokensMatchEntityTokens) {
     }
 }
 
-TEST(ClozeFirstTokenTest, IsFirstTokenTop1) {
-    /* Probe with answer[0] = 5; vocab size 8. */
-    ClozeProbe probe{};
-    probe.answer = {5};
+/*
+ * ScoreProbe with bias_strength=0: top1/topN/log_prob_sum should
+ * reflect the raw scripted logits with no perturbation.
+ *
+ * Probe answer = [5, 8, 9]. None are entity first tokens (1, 3, 6),
+ * so AC stays at root throughout and biased_steps must be 0.
+ *
+ * Logits laid out so that:
+ *   pos 0 (target=5): 5 is argmax              -> top1 hit, top2 hit
+ *   pos 1 (target=8): only token 4 strictly >  -> not top1, top2 hit
+ *   pos 2 (target=9): tokens 1 and 4 strictly >-> not top1, not top2
+ */
+TEST_F(ClozeFixture, ScoreProbeCountsTop1AndTopN) {
+    ClozeProbe probe;
+    probe.prompt = "irrelevant";
+    probe.answer = {5, 8, 9};
 
-    /* True case: token 5 is the strict argmax. */
-    {
-        std::vector<float> logits = {0.1f, 0.0f, 0.2f, 0.3f, 0.0f, 1.0f, 0.4f, 0.0f};
-        EXPECT_TRUE(IsFirstTokenTop1({logits.data(), logits.size()}, probe));
-    }
+    MockModel mm;
+    mm.n_vocab       = 10;
+    mm.eos           = -1;
+    mm.prompt_tokens = {0};
+    mm.scripted_logits = {
+        {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {0.0f, 0.2f, 0.3f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f},
+        {0.0f, 0.5f, 0.2f, 0.0f, 1.0f, 0.3f, 0.0f, 0.1f, 0.0f, 0.4f},
+    };
 
-    /* False case: another token strictly beats token 5. */
-    {
-        std::vector<float> logits = {0.1f, 0.0f, 2.0f, 0.3f, 0.0f, 1.0f, 0.4f, 0.0f};
-        EXPECT_FALSE(IsFirstTokenTop1({logits.data(), logits.size()}, probe));
-    }
+    LatticeConfig cfg;
+    cfg.bias_strength   = 0.0f;
+    cfg.completion_bias = false;
 
-    /* Tie case: token 5 ties with token 2 at the max. Both pass. */
-    {
-        std::vector<float> logits = {0.1f, 0.0f, 1.0f, 0.3f, 0.0f, 1.0f, 0.4f, 0.0f};
-        EXPECT_TRUE(IsFirstTokenTop1({logits.data(), logits.size()}, probe));
-    }
+    const SequenceMetrics m = ScoreProbe(mm, *graph_, cfg, probe, /*top_n=*/2);
+
+    EXPECT_EQ(m.positions,    3U);
+    EXPECT_EQ(m.top1_correct, 1U);
+    EXPECT_EQ(m.topN_correct, 2U);
+    EXPECT_EQ(m.biased_steps, 0U);
+    EXPECT_EQ(mm.reset_calls, 1U);
+
+    // log_prob_sum is the sum of LogProbOf at each scored position.
+    const double lp0 = LogProbOf({mm.scripted_logits[0].data(), 10}, 5);
+    const double lp1 = LogProbOf({mm.scripted_logits[1].data(), 10}, 8);
+    const double lp2 = LogProbOf({mm.scripted_logits[2].data(), 10}, 9);
+    EXPECT_NEAR(m.log_prob_sum, lp0 + lp1 + lp2, 1e-5);
 }
 
-TEST(ClozeFirstTokenTest, IsFirstTokenTopN) {
-    ClozeProbe probe{};
-    probe.answer = {5};
+/*
+ * ScoreProbe biased_steps = count of positions where bias contributed
+ * at least one entry. Probe answer = Paris's tokens [1, 2]. With
+ * completion_bias on:
+ *   j=0: AC at root, recency empty -> apply_to returns 0.
+ *   j=1: AC mid-pattern after consuming 1, completion_bias on
+ *        -> apply_to returns >= 1 (the next AC step gets biased).
+ */
+TEST_F(ClozeFixture, ScoreProbeBiasedStepsActivatesMidPattern) {
+    ClozeProbe probe;
+    probe.prompt = "irrelevant";
+    probe.answer = {1, 2};  // Paris
 
-    /* token 5 is the 3rd-highest logit (rank 2: tokens 2 and 6 beat it). */
-    std::vector<float> logits = {0.1f, 0.0f, 2.0f, 0.3f, 0.0f, 1.0f, 1.5f, 0.0f};
-    Span<const float> view{logits.data(), logits.size()};
+    MockModel mm;
+    mm.n_vocab       = 10;
+    mm.eos           = -1;
+    mm.prompt_tokens = {0};
+    mm.scripted_logits = {
+        std::vector<float>(10, 0.0f),
+        std::vector<float>(10, 0.0f),
+    };
 
-    EXPECT_FALSE(IsFirstTokenTopN(view, probe, 1));
-    EXPECT_FALSE(IsFirstTokenTopN(view, probe, 2));
-    EXPECT_TRUE (IsFirstTokenTopN(view, probe, 3));
-    EXPECT_TRUE (IsFirstTokenTopN(view, probe, 8));
+    LatticeConfig cfg;
+    cfg.bias_strength   = 1.0f;
+    cfg.completion_bias = true;
+
+    const SequenceMetrics m = ScoreProbe(mm, *graph_, cfg, probe, /*top_n=*/1);
+    EXPECT_EQ(m.positions,    2U);
+    EXPECT_EQ(m.biased_steps, 1U);
 }
 
-TEST(ClozeFirstTokenTest, IsFirstTokenTop1ThrowsOnInvalidInput) {
-    std::vector<float> logits = {0.1f, 0.0f, 0.2f};
-    Span<const float>  view{logits.data(), logits.size()};
+TEST_F(ClozeFixture, ScoreProbeThrowsOnEmptyAnswer) {
+    ClozeProbe probe;
+    probe.prompt = "irrelevant";
+    /* probe.answer left empty */
 
-    /* Empty answer. */
-    {
-        ClozeProbe probe{};
-        EXPECT_THROW(IsFirstTokenTop1(view, probe), std::invalid_argument);
-    }
+    MockModel mm;
+    mm.n_vocab       = 5;
+    mm.eos           = -1;
+    mm.prompt_tokens = {0};
 
-    /* Negative answer[0] (e.g. an EOS sentinel leaking in). */
-    {
-        ClozeProbe probe{};
-        probe.answer = {-1};
-        EXPECT_THROW(IsFirstTokenTop1(view, probe), std::invalid_argument);
-    }
-
-    /* answer[0] out of range for logits. */
-    {
-        ClozeProbe probe{};
-        probe.answer = {99};
-        EXPECT_THROW(IsFirstTokenTop1(view, probe), std::invalid_argument);
-    }
-}
-
-TEST(ClozeFirstTokenTest, IsFirstTokenTopNThrowsOnInvalidInput) {
-    std::vector<float> logits = {0.1f, 0.0f, 0.2f};
-    Span<const float>  view{logits.data(), logits.size()};
-
-    /* n == 0. */
-    {
-        ClozeProbe probe{};
-        probe.answer = {1};
-        EXPECT_THROW(IsFirstTokenTopN(view, probe, 0), std::invalid_argument);
-    }
-
-    /* Empty answer. */
-    {
-        ClozeProbe probe{};
-        EXPECT_THROW(IsFirstTokenTopN(view, probe, 1), std::invalid_argument);
-    }
-
-    /* Negative answer[0]. */
-    {
-        ClozeProbe probe{};
-        probe.answer = {-1};
-        EXPECT_THROW(IsFirstTokenTopN(view, probe, 1), std::invalid_argument);
-    }
-
-    /* answer[0] out of range for logits. */
-    {
-        ClozeProbe probe{};
-        probe.answer = {99};
-        EXPECT_THROW(IsFirstTokenTopN(view, probe, 1), std::invalid_argument);
-    }
+    LatticeConfig cfg;
+    EXPECT_THROW(
+        ScoreProbe(mm, *graph_, cfg, probe, 1),
+        std::invalid_argument);
 }
 
 }  // namespace

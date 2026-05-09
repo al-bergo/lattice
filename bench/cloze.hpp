@@ -3,13 +3,15 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "config.hpp"
 #include "graph.hpp"
 #include "model.hpp"
-#include "span.hpp"
+#include "score_sequence.hpp"
 
 namespace lattice {
 
@@ -71,20 +73,34 @@ std::vector<ClozeProbe> GenerateClozeProbes(const Graph& g, Tokenizer& tok) {
 }
 
 /*
- * Checks whether probe.answer[0] is the argmax of logits.
- * Throws std::invalid_argument if probe.answer is empty or
- * probe.answer[0] is out of range for logits.
+ * Score one cloze probe across its full answer. Tokenize
+ * probe.prompt and forward to ScoreSequence with probe.answer
+ * as the targets. See ScoreSequence for the teacher-forced
+ * loop semantics.
+ *
+ * Throws std::invalid_argument if probe.answer is empty.
  */
-bool IsFirstTokenTop1(Span<const float> logits, const ClozeProbe& probe);
+template <typename ModelType>
+SequenceMetrics ScoreProbe(ModelType& model, const Graph& graph,
+                           const LatticeConfig& cfg, const ClozeProbe& probe,
+                           std::size_t top_n) {
+    if (probe.answer.empty())
+        throw std::invalid_argument("ScoreProbe: probe.answer is empty");
 
-/*
- * Checks whether probe.answer[0] is among the n highest-logit.
- * Ties are counted in the rank (a token tied with the target is
- * not strictly greater). Throws std::invalid_argument on the same
- * conditions as IsFirstTokenTop1, plus n == 0.
- */
-bool IsFirstTokenTopN(Span<const float> logits,
-                      const ClozeProbe& probe, std::size_t n);
+    const auto upper_bound = probe.prompt.size() + 8U;  // one byte per token
+                                                        // + BOS
+    std::vector<TokenId> prompt_tokens(upper_bound);
+    const std::size_t n = model.tokenize(
+        probe.prompt, {prompt_tokens.data(), prompt_tokens.size()},
+        /*add_bos=*/true);
+    prompt_tokens.resize(n);
+
+    return ScoreSequence(
+        model, graph, cfg,
+        {prompt_tokens.data(), prompt_tokens.size()},
+        {probe.answer.data(),  probe.answer.size()},
+        top_n);
+}
 
 }  // namespace lattice
 

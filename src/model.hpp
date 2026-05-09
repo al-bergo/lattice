@@ -51,6 +51,13 @@ public:
     void forward_pass(Span<const TokenId> tokens);
 
     /*
+     * Drop all KV-cache state so the next forward_pass starts from an
+     * empty context. Call between unrelated input sequences when
+     * reusing one Model instance.
+     */
+    void reset_kv_cache();
+
+    /*
      * Wraps llama_get_logits(). Returns a span of vocab_size floats
      * aliasing internal storage — valid only until the next forward pass.
      */

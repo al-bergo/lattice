@@ -1,5 +1,5 @@
 add_library(lattice_bench_lib
-    cloze.cpp
+    score_util.cpp
 )
 
 target_include_directories(lattice_bench_lib

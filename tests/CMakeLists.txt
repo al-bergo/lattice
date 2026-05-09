@@ -13,6 +13,9 @@ add_executable(lattice_tests
     test_bias.cpp
     test_decoder.cpp
     test_cloze.cpp
+    test_score_util.cpp
+    test_score_sequence.cpp
+    test_perplexity.cpp
 )
 
 target_link_libraries(lattice_tests

@@ -84,6 +84,10 @@ void Model::forward_pass(Span<const TokenId> tokens) {
         throw std::runtime_error("Forward pass failed");
 }
 
+void Model::reset_kv_cache() {
+    llama_memory_clear(llama_get_memory(impl_->ctx), true);
+}
+
 Span<const float> Model::get_logits() const {
     float* logits = llama_get_logits(impl_->ctx);
     int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(impl_->model));
