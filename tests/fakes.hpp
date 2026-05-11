@@ -45,14 +45,18 @@ struct FakeTokenizer {
  */
 struct MockModel {
     std::int32_t                    n_vocab       = 0;
+    std::int32_t                    n_ctx         = 1 << 20;  // huge default,
+                                                              // tests opt into
+                                                              // small windows
     TokenId                         eos           = -1;
     std::vector<TokenId>            prompt_tokens;
     std::vector<std::vector<float>> scripted_logits;
     std::size_t                     forward_calls = 0;
     std::size_t                     reset_calls   = 0;
 
-    std::int32_t vocab_size() const { return n_vocab; }
-    TokenId      eos_token()  const { return eos; }
+    std::int32_t vocab_size()   const { return n_vocab; }
+    std::int32_t context_size() const { return n_ctx;   }
+    TokenId      eos_token()    const { return eos;     }
 
     std::size_t tokenize(std::string_view /*text*/, Span<TokenId> out,
                          bool /*add_bos*/) const {

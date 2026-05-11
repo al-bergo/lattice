@@ -107,6 +107,34 @@ TEST_F(PerplexityFixture, BiasOnEqualsBiasOffOnEntityFreeCorpus) {
     EXPECT_DOUBLE_EQ(ppl_off, ppl_on);
 }
 
+/*
+ * Corpus longer than n_ctx must be sliced. With 5 corpus tokens and
+ * n_ctx=3, ComputePerplexity should issue two windows: tokens [0..2]
+ * (prefill 0, score 1 and 2) and tokens [3..4] (prefill 3, score 4).
+ * Three target positions total. Uniform logits over a 5-token vocab
+ * give log P = -log 5 at every position, so ppl == 5 regardless of
+ * which target was scored. reset_kv_cache must fire once per window.
+ */
+TEST_F(PerplexityFixture, ChunksLongerThanContext) {
+    MockModel mm;
+    mm.n_vocab       = 5;
+    mm.n_ctx         = 3;
+    mm.eos           = -1;
+    mm.prompt_tokens = {0, 1, 2, 3, 4};
+    const std::vector<float> uniform = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    /* Two slots cover both within-window reads; chunk 2 starts over
+     * at slot 0 thanks to reset_kv_cache. */
+    mm.scripted_logits = {uniform, uniform};
+
+    LatticeConfig cfg;
+    cfg.bias_strength   = 0.0f;
+    cfg.completion_bias = false;
+
+    const double ppl = ComputePerplexity(mm, *graph_, cfg, "irrelevant");
+    EXPECT_NEAR(ppl, 5.0, 1e-6);
+    EXPECT_EQ(mm.reset_calls, 2U);
+}
+
 TEST_F(PerplexityFixture, ThrowsOnSingleTokenCorpus) {
     MockModel mm;
     mm.n_vocab       = 3;

@@ -66,6 +66,12 @@ public:
     int32_t vocab_size() const;
 
     /*
+     * Wraps llama_n_ctx(). Returns max number of tokens the KV cache
+     * can hold before llama_decode() runs out of room. 
+     */
+    int32_t context_size() const;
+
+    /*
      * Wraps llama_vocab_eos(). End-of-sequence token id for the
      * model's vocabulary; the decoder loop terminates on it.
      */

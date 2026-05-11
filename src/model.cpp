@@ -98,6 +98,10 @@ int32_t Model::vocab_size() const {
     return llama_vocab_n_tokens(llama_model_get_vocab(impl_->model));
 }
 
+int32_t Model::context_size() const {
+    return static_cast<int32_t>(llama_n_ctx(impl_->ctx));
+}
+
 TokenId Model::eos_token() const {
     return llama_vocab_eos(llama_model_get_vocab(impl_->model));
 }
